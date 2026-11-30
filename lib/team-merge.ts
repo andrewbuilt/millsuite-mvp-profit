@@ -66,6 +66,8 @@ const MERGEABLE_FIELD_SET: Record<Exclude<keyof TeamMember, 'id'>, true> = {
   active: true,
   // 2026-11-06 — the pinned department split, owned by /team.
   dept_split: true,
+  // 2026-11-30 — home address (team redesign).
+  address: true,
 }
 
 const MERGEABLE_FIELDS = Object.keys(MERGEABLE_FIELD_SET) as Array<

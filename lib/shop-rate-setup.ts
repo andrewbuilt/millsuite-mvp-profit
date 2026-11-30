@@ -73,6 +73,8 @@ export interface TeamMember {
    *  field the PTO tenure bands read. A birthday that quietly became a tenure
    *  input would move people between accrual bands for no visible reason. */
   birthday?: string | null
+  /** 2026-11-30 — home address, contact only. Nothing derives from it. */
+  address?: string | null
   /** Per-person scheduled hours/week. Feeds BOTH the shop-rate billable
    *  denominator and per-dept capacity (hours_per_week / 5 per working
    *  day). Defaults from the org billable inputs (40) so existing members
@@ -495,6 +497,13 @@ export function normalizeTeamMembers(
         ? Number(m.hours_per_week)
         : undefined,
     active: m.active === false ? false : true,
+    // 2026-11-30: dept_split was missing from this allowlist, so a pinned
+    // split was dropped on every load/merge read; address is new.
+    dept_split:
+      (m as { dept_split?: unknown }).dept_split && typeof (m as { dept_split?: unknown }).dept_split === 'object'
+        ? ((m as { dept_split: Record<string, number> }).dept_split)
+        : null,
+    address: (m as { address?: unknown }).address ? String((m as { address: unknown }).address) : null,
   }))
 }
 
