@@ -30,6 +30,31 @@ export interface PtoRequest {
   approved_by: string | null
   approved_at: string | null
   created_at: string
+  /** 139. 'call_out' = last-minute / unrequested time off a manager logged. */
+  kind?: 'request' | 'call_out'
+  /** 139. null = not decided (call-out) or an ordinary paid request. */
+  pay?: 'pto' | 'unpaid' | null
+  /** 139. Hours out per day for a part day; null = the whole day. */
+  hours?: number | null
+  /** 139. The call-out's reason as picked (Sick, Family, Travel delay, …). */
+  why?: string | null
+  logged_by?: string | null
+  /** 139. When the unpaid time was emailed to the accountant. */
+  accountant_sent_at?: string | null
+}
+
+/** Does this row spend PTO days? Ordinary requests do unless marked unpaid;
+ *  call-outs only once someone decided "use PTO" (undecided = not yet). */
+export function spendsPto(r: Pick<PtoRequest, 'kind' | 'pay'>): boolean {
+  if (r.kind === 'call_out') return r.pay === 'pto'
+  return r.pay !== 'unpaid'
+}
+
+/** Days a row counts as: weekdays, scaled by hours/daily for a part day. */
+export function requestDays(r: Pick<PtoRequest, 'start_date' | 'end_date' | 'hours'>, dailyHours = 8): number {
+  const n = countWeekdays(r.start_date, r.end_date)
+  if (r.hours == null || !(Number(r.hours) > 0) || !(dailyHours > 0)) return n
+  return n * Math.min(1, Number(r.hours) / dailyHours)
 }
 
 export interface PtoBand {
@@ -124,7 +149,7 @@ export interface PtoBalance {
 /** Balance for one member: allowed (from tenure band) vs used (approved
  *  weekdays this anniversary year) and pending (weekdays awaiting review). */
 export function computeBalance(
-  member: Pick<TeamMember, 'id' | 'start_date'>,
+  member: Pick<TeamMember, 'id' | 'start_date'> & { hours_per_week?: number | null },
   policy: PtoPolicy | null,
   requests: PtoRequest[],
   asOfISO: string,
@@ -132,9 +157,11 @@ export function computeBalance(
   const allowed = allowanceDays(member.start_date, policy, asOfISO)
   const yearStart = anniversaryYearStart(member.start_date, asOfISO)
   const mine = requests.filter((r) => r.team_member_id === member.id)
+  const daily = (Number(member.hours_per_week) || 40) / 5
+  // 139: unpaid time off and undecided call-outs don't spend PTO.
   const used = mine
-    .filter((r) => r.status === 'approved' && r.start_date >= yearStart)
-    .reduce((s, r) => s + countWeekdays(r.start_date, r.end_date), 0)
+    .filter((r) => r.status === 'approved' && r.start_date >= yearStart && spendsPto(r))
+    .reduce((s, r) => s + requestDays(r, daily), 0)
   const pending = mine
     .filter((r) => r.status === 'pending')
     .reduce((s, r) => s + countWeekdays(r.start_date, r.end_date), 0)
@@ -236,31 +263,18 @@ export async function approvePtoRequest(
   approvedByUserId: string,
   member: TeamMember | undefined,
   orgHrsPerWeek: number,
+  /** 139: approve as unpaid (the accountant takes it out of their hours). */
+  pay?: 'pto' | 'unpaid',
 ): Promise<void> {
   await clearOverridesFor(req)
-  const days = weekdaysInRange(req.start_date, req.end_date)
-  const hoursReduction = member ? memberDailyHours(member, orgHrsPerWeek) : 0
-  if (days.length > 0) {
-    const rows = days.map((d) => ({
-      org_id: req.org_id,
-      override_date: d,
-      team_member_id: req.team_member_id,
-      reason: req.reason || 'PTO',
-      hours_reduction: hoursReduction,
-      is_full_day: true,
-    }))
-    const { error } = await supabase.from('capacity_overrides').insert(rows)
-    // Worded, with the database's own reason + code (2026-11-12: this was a
-    // raw throw, so the banner only ever said "Could not approve").
-    if (error) throw new Error(`Could not write the time-off days to capacity: ${errorText(error)}`)
-  }
+  await writeOverridesFor(req, member, orgHrsPerWeek)
   // ⛔ `.select()` IS THE WHOLE POINT. A zero-row UPDATE returns
   // `{ error: null }`, so an RLS refusal is indistinguishable from success —
   // the request stays `pending`, the button appears to do nothing, and no
   // error is raised anywhere. That is exactly the reported symptom.
   const { data: updated, error: updErr } = await supabase
     .from('pto_requests')
-    .update({ status: 'approved', approved_by: approvedByUserId, approved_at: new Date().toISOString() })
+    .update({ status: 'approved', approved_by: approvedByUserId, approved_at: new Date().toISOString(), ...(pay ? { pay } : {}) })
     .eq('id', req.id)
     .select('id')
   if (updErr) throw new Error(`Could not mark the request approved: ${errorText(updErr)}`)
@@ -269,6 +283,29 @@ export async function approvePtoRequest(
       'The request was not updated — the database refused the write. ' +
         'The time-off days were cleared, so re-approving is safe.',
     )
+  }
+}
+
+/** One capacity_overrides row per weekday: the member's whole day, or the
+ *  part-day hours (139) when the row has them. */
+async function writeOverridesFor(req: PtoRequest, member: TeamMember | undefined, orgHrsPerWeek: number): Promise<void> {
+  const days = weekdaysInRange(req.start_date, req.end_date)
+  const daily = member ? memberDailyHours(member, orgHrsPerWeek) : 0
+  const part = req.hours != null && Number(req.hours) > 0 && Number(req.hours) < daily
+  const hoursReduction = part ? Number(req.hours) : daily
+  if (days.length > 0) {
+    const rows = days.map((d) => ({
+      org_id: req.org_id,
+      override_date: d,
+      team_member_id: req.team_member_id,
+      reason: req.kind === 'call_out' ? `Call-out${req.why ? ` — ${req.why}` : ''}` : req.reason || 'PTO',
+      hours_reduction: hoursReduction,
+      is_full_day: !part,
+    }))
+    const { error } = await supabase.from('capacity_overrides').insert(rows)
+    // Worded, with the database's own reason + code (2026-11-12: this was a
+    // raw throw, so the banner only ever said "Could not approve").
+    if (error) throw new Error(`Could not write the time-off days to capacity: ${errorText(error)}`)
   }
 }
 
@@ -298,4 +335,127 @@ export async function deletePtoRequest(req: PtoRequest): Promise<void> {
   if (!data || data.length === 0) {
     throw new Error('The request was not deleted — the database refused the write.')
   }
+}
+
+// ── Call-outs + the accountant list (139) ──────────────────────────────────
+
+export const CALL_OUT_WHY = ['Sick', 'Family', 'Travel delay', 'Car trouble', 'Other'] as const
+
+/** A manager logs time off nobody requested ahead. It's approved on the spot
+ *  (the person is already out) and comes off capacity right away; `pay` may
+ *  be decided now or later (null = "Decide later"). */
+export async function logCallOut(args: {
+  orgId: string
+  member: TeamMember
+  startDate: string
+  endDate: string
+  /** Hours out per day for a part day; null = all day. */
+  hours: number | null
+  why: string
+  notes?: string | null
+  pay: 'pto' | 'unpaid' | null
+  loggedBy: string
+  orgHrsPerWeek: number
+}): Promise<PtoRequest> {
+  const { data, error } = await supabase
+    .from('pto_requests')
+    .insert({
+      org_id: args.orgId,
+      team_member_id: args.member.id,
+      start_date: args.startDate,
+      end_date: args.endDate,
+      reason: args.why === 'Sick' ? 'Sick' : 'Other',
+      status: 'approved',
+      notes: args.notes?.trim() || null,
+      approved_by: args.loggedBy,
+      approved_at: new Date().toISOString(),
+      kind: 'call_out',
+      pay: args.pay,
+      hours: args.hours,
+      why: args.why,
+      logged_by: args.loggedBy,
+    })
+    .select('*')
+    .single()
+  if (error || !data) {
+    if (error && /kind|pay|hours|why|logged_by/.test(error.message || '')) {
+      throw new Error('Call-outs need migration 139 on this database.')
+    }
+    throw new Error(`Could not save the call-out: ${errorText(error)}`)
+  }
+  const row = data as PtoRequest
+  await clearOverridesFor(row)
+  await writeOverridesFor(row, args.member, args.orgHrsPerWeek)
+  return row
+}
+
+/** Decide (or change) how a call-out / time off is paid. Moving it OFF unpaid
+ *  clears the accountant stamp, so a re-flip to unpaid is reported again. */
+export async function setTimeOffPay(req: PtoRequest, pay: 'pto' | 'unpaid'): Promise<void> {
+  const patch: Record<string, unknown> = { pay }
+  if (pay !== 'unpaid') patch.accountant_sent_at = null
+  const { data, error } = await supabase.from('pto_requests').update(patch).eq('id', req.id).select('id')
+  if (error) throw new Error(`Could not save how it’s paid: ${errorText(error)}`)
+  if (!data || data.length === 0) throw new Error('That didn’t save — the database refused the write.')
+}
+
+/** "Mark as sent" on the accountant list. */
+export async function markAccountantSent(ids: string[]): Promise<void> {
+  if (!ids.length) return
+  const { data, error } = await supabase
+    .from('pto_requests')
+    .update({ accountant_sent_at: new Date().toISOString() })
+    .in('id', ids)
+    .select('id')
+  if (error) throw new Error(`Could not mark it sent: ${errorText(error)}`)
+  if (!data || data.length !== ids.length) throw new Error('Not every row was marked — the database refused part of the write.')
+}
+
+/** The pay period holding `todayISO`, from an anchor (any period's first day)
+ *  and a length. No anchor → two-week periods starting on a Monday. */
+export function payPeriodFor(todayISO: string, anchorISO: string | null | undefined, days = 14): { start: string; end: string } {
+  const len = Math.max(1, Math.round(days) || 14)
+  const t = Date.UTC(+todayISO.slice(0, 4), +todayISO.slice(5, 7) - 1, +todayISO.slice(8, 10))
+  let a: number
+  if (anchorISO && /^\d{4}-\d{2}-\d{2}$/.test(anchorISO)) {
+    a = Date.UTC(+anchorISO.slice(0, 4), +anchorISO.slice(5, 7) - 1, +anchorISO.slice(8, 10))
+  } else {
+    a = Date.UTC(2026, 0, 5) // a Monday
+  }
+  const DAY = 86400000
+  const n = Math.floor((t - a) / DAY / len)
+  const start = a + n * len * DAY
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  return { start: iso(start), end: iso(start + (len - 1) * DAY) }
+}
+
+/** Unpaid time the accountant hasn't been told about yet (any period). */
+export function accountantList(requests: PtoRequest[]): PtoRequest[] {
+  return requests
+    .filter((r) => r.status === 'approved' && r.pay === 'unpaid' && !r.accountant_sent_at)
+    .sort((a, b) => a.start_date.localeCompare(b.start_date))
+}
+
+/** Call-outs nobody has decided PTO-or-unpaid for yet. */
+export function undecidedCallOuts(requests: PtoRequest[]): PtoRequest[] {
+  return requests
+    .filter((r) => r.kind === 'call_out' && r.status === 'approved' && !r.pay)
+    .sort((a, b) => a.start_date.localeCompare(b.start_date))
+}
+
+/** The prefilled email for "Email accountant". Nothing is sent from the app —
+ *  it opens the person's own mail with this filled in. */
+export function accountantEmail(args: {
+  to: string | null
+  orgName: string
+  rows: Array<{ name: string; start_date: string; end_date: string; hours: number | null; why: string | null; dailyHours: number }>
+}): string {
+  const lines = args.rows.map((r) => {
+    const days = countWeekdays(r.start_date, r.end_date)
+    const hrs = (r.hours != null && r.hours > 0 ? Math.min(r.hours, r.dailyHours) : r.dailyHours) * days
+    return `- ${r.name}: ${formatDateRange(r.start_date, r.end_date)} — ${Math.round(hrs * 10) / 10}h unpaid${r.why ? ` (${r.why})` : ''}`
+  })
+  const subject = `${args.orgName} — unpaid time off to take out of hours`
+  const body = `Hi,\n\nPlease take this unpaid time off out of payroll hours:\n\n${lines.join('\n')}\n\nThanks`
+  return `mailto:${encodeURIComponent(args.to || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }
