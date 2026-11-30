@@ -179,7 +179,7 @@ export default function TimeDashboardModal({
                     <tr key={e.id} title={e.notes || undefined}>
                       <td className="py-1.5 text-[#111]">
                         {e.user_id && names[e.user_id] ? (
-                          <Link href={`/time?member=${names[e.user_id].memberId}`} className="hover:underline">
+                          <Link href={`/team/people/${names[e.user_id].memberId}?tab=time`} className="hover:underline">
                             {names[e.user_id].name}
                           </Link>
                         ) : (

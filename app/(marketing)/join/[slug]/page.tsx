@@ -98,8 +98,9 @@ export default function JoinPage() {
         throw new Error(result.error || 'Failed to join')
       }
 
-      // 3. Redirect to time tracking (most relevant for shop floor)
-      router.push('/time')
+      // 3. To their own page (the clock, their week, time off). /time left
+      //    the nav in the 2026-11-30 team redesign.
+      router.push('/me')
     } catch (err: any) {
       setError(err.message || 'Something went wrong')
     } finally {
