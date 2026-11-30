@@ -123,7 +123,7 @@ const createBlock = admin.slice(admin.indexOf("action === 'create_login'"), admi
 ok('/team create_login asks findLoginConflict BEFORE auth.admin.createUser', createBlock.indexOf('findLoginConflict(') > 0 && createBlock.indexOf('findLoginConflict(') < createBlock.indexOf('createUser('))
 ok('/team create_login refuses with 409 + the message', /status: 409/.test(createBlock) && /conflictMessage\(/.test(createBlock))
 ok('/team link_login refuses a login another roster row holds', /already linked to \$\{holder\.name\}/.test(admin))
-ok('/team sends member_id on create + link', /action: 'create_login',[\s\S]{0,200}member_id: member\.id/.test(read('app/(app)/team/page.tsx')) && /action: 'link_login', user_id: userId, member_id: member\.id/.test(read('app/(app)/team/page.tsx')))
+ok('/team sends member_id on create + link', /action: 'create_login',[\s\S]{0,200}member_id: member\.id/.test(read('components/team/TeamWorkspace.tsx')) && /action: 'link_login', user_id: userId, member_id: member\.id/.test(read('components/team/TeamWorkspace.tsx')))
 const join = read('app/api/auth/join/route.ts')
 ok('/join route: precheck + re-check before the users insert', /body\.precheck === true/.test(join) && join.indexOf('conflictFor(org.id') < join.indexOf(".from('users')\n      .insert"))
 ok('/join route: verifies the auth account server-side (no trusting the body id)', /auth\.admin\.getUserById\(authUserId\)/.test(join) && /normEmail\(authUser\.email\) !== email/.test(join))

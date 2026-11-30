@@ -85,14 +85,14 @@ ok(/m->>'user_id' = u\.id::text/.test(mig), 'own rows keyed on the roster ↔ lo
 const lib = read('lib/employee-reviews.ts')
 ok(/\.update\(patch\)\s*\.eq\('id', r\.id\)\s*\.is\(stampCol, null\)[\s\S]*?if \(!claimed\?\.length\) continue[\s\S]*?createTask\(/.test(lib), 'each review task is claimed before it is created (no doubles)')
 ok(/ADD COLUMN IF NOT EXISTS dayof_task_fired_at/.test(read('db/migrations/127_november_batch_2.sql')), '127 adds the day-of stamp')
-ok(/<UpcomingReviews/.test(read('app/(app)/team/page.tsx')), '/team lists the next 30 days of reviews')
+ok(/<UpcomingReviews/.test((read('components/team/TeamWorkspace.tsx') + read('components/team/TeamSections.tsx') + read('components/team/team-parts.tsx') + read('components/team/PersonView.tsx') + read('components/team/TeamToday.tsx'))), '/team lists the next 30 days of reviews')
 for (const f of ['components/team/ReviewsAndNotes.tsx', 'components/me/MyReviews.tsx'])
   ok(!/>\s*\{n\.kind\}\s*</.test(read(f)) && !/'Offense'/.test(read(f)), `${f}: no raw "offense" shown`)
 ok(/createTask\(/.test(lib) && !/new scheduler|setInterval|cron/i.test(lib.replace(/^\/\/.*$/gm, '')), 'reuses createTask, no scheduler')
-ok(/<ReviewsAndNotes/.test(read('app/(app)/team/page.tsx')), '/team expanded card has Reviews & notes')
+ok(/<ReviewsAndNotes/.test((read('components/team/TeamWorkspace.tsx') + read('components/team/TeamSections.tsx') + read('components/team/team-parts.tsx') + read('components/team/PersonView.tsx') + read('components/team/TeamToday.tsx'))), '/team expanded card has Reviews & notes')
 ok(/<MyReviews orgId=\{orgId\} memberId=\{me\.id\}/.test(read('app/(app)/me/page.tsx')), '/me shows the employee their own')
 ok(/fireDueReviewTasks\(org\.id\)/.test(read('app/(app)/pm/page.tsx')), '/pm fires due review tasks')
-ok(/fireDueReviewTasks\(org\.id\)/.test(read('app/(app)/team/page.tsx')), '/team fires due review tasks')
+ok(/fireDueReviewTasks\(org\.id\)/.test((read('components/team/TeamWorkspace.tsx') + read('components/team/TeamSections.tsx') + read('components/team/team-parts.tsx') + read('components/team/PersonView.tsx') + read('components/team/TeamToday.tsx'))), '/team fires due review tasks')
 const my = read('components/me/MyReviews.tsx')
 ok(/n\.kind === 'offense'/.test(my) && !/filter\(\(n\) => n\.kind !== 'offense'\)/.test(my), '/me shows offenses, not just notes')
 // Sensitive text stays on /team and /me.
@@ -106,7 +106,8 @@ const users = execSync(
 const ALLOWED = [
   'components/team/UpcomingReviews.tsx', // dates + names only
   'app/(app)/pm/page.tsx', // fires tasks only — reads no review text
-  'app/(app)/team/page.tsx',
+  'components/team/TeamWorkspace.tsx', // fires due review tasks only
+  'components/team/PersonView.tsx', // the person page: next review DATE on Overview
   'components/me/MyReviews.tsx',
   'components/team/ReviewsAndNotes.tsx',
   'lib/employee-reviews.ts',

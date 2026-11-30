@@ -37,6 +37,9 @@ export const LOGIN_REFS = [
   ['project_comment_mentions', 'user_id'],
   ['employee_reviews', 'author_id'],
   ['employee_notes', 'author_id'],
+  ['portal_questions', 'answered_by'], // 135
+  ['eng_due_checks', 'answered_by'], // 138, FK-less login id
+  ['pto_requests', 'logged_by'], // 139, FK-less login id
 ]
 
 /**

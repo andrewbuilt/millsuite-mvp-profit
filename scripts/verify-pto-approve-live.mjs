@@ -18,7 +18,7 @@ const ok = (c, m) => { console.log(`${c ? '✅' : '❌'} ${m}`); if (!c) bad++ }
 ok(errorText({ message: 'boom', details: 'Key x', code: '23503' }) === 'boom — Key x (23503)', 'a PostgREST error object reaches the banner with its code')
 ok(errorText(new Error('worded')) === 'worded', 'an Error keeps its message')
 ok(errorText(undefined, 'fallback') === 'fallback', 'nothing → fallback')
-const team = fs.readFileSync('app/(app)/team/page.tsx', 'utf8')
+const team = ['components/team/TeamWorkspace.tsx', 'components/team/TeamToday.tsx', 'components/team/PersonView.tsx'].map((f) => fs.readFileSync(f, 'utf8')).join('\n')
 ok(!/e instanceof Error \? e\.message : 'Could not (approve|deny) that request\.'/.test(team), '/team no longer swallows approve/deny errors')
 const pto = fs.readFileSync('lib/pto.ts', 'utf8')
 ok(!/if \((error|updErr)\) throw (error|updErr)\b/.test(pto), 'lib/pto never throws a raw PostgREST object')

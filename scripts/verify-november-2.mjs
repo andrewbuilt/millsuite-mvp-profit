@@ -53,10 +53,11 @@ ok(describeHistory({ ...none, timeEntries: 12, tasks: 1 }) === '12 time entries 
 console.log('STATIC')
 const lc = read('lib/team-lifecycle.ts')
 ok(/return error \? 1 : n \|\| 0/.test(lc), 'a failed history count blocks Delete')
-const team = read('app/(app)/team/page.tsx')
+// 2026-11-30: /team was split into a shared workspace + tabs + a person page.
+const team = (read('components/team/TeamWorkspace.tsx') + read('components/team/TeamSections.tsx') + read('components/team/team-parts.tsx') + read('components/team/PersonView.tsx') + read('components/team/TeamToday.tsx'))
 ok(!/from\('users'\)\.delete\(\)/.test(team), '/team never deletes a users row from the browser')
 ok(/<LifecycleControls/.test(team) && /action: 'set_login_disabled'/.test(team), '/team deactivates via the lifecycle controls + disables the login')
-ok(/<MemberModal/.test(team), '#2 member editor is a modal')
+ok(/<MemberSettings member=\{member\} \/>/.test(team), '#2 (redesigned 11-30) the member editor is the person page’s Settings tab')
 ok(/isActiveMember\(m\) && \(m\.dept_assignments/.test(team), 'dept cards count active people only')
 const api = read('app/api/admin/users/route.ts')
 ok(/action === 'set_login_disabled'[\s\S]*?checkAuthorityOver[\s\S]*?ban_duration/.test(api), 'disable-login is authority-checked and bans (not deletes)')
