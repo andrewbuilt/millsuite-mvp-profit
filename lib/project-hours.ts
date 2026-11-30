@@ -26,6 +26,7 @@ import {
   type PricingContext,
 } from './estimate-lines'
 import { LABOR_DEPTS, type LaborDept } from './rate-book-seed'
+import { computeInstallHours, type InstallPrefill } from './install-prefill'
 
 export interface ProjectDeptHoursResult {
   totalHours: number
@@ -42,6 +43,31 @@ interface SubRow {
   consumable_markup_pct: number | null
   /** 097 — "(TYP) ×N": N times the shop work. */
   quantity?: number | null
+  // Install prefill (lib/install-prefill.ts). Install labor lives on the
+  // subproject, NOT on estimate_lines, so the line rollup never sees it.
+  install_guys?: number | null
+  install_days?: number | null
+  install_complexity_pct?: number | null
+  install_rate_per_hour?: number | null
+  install_included?: boolean | null
+}
+
+/** Install prefill hours for one sub — guys × days × 8, via computeInstallHours.
+ *  ⛔ 097: install is a per-JOB figure, so it is NOT multiplied by the sub's
+ *  `quantity` (unlike the line rollup). 0 when install_included is false or the
+ *  prefill is unconfigured. Gating (`install_included ?? false`) mirrors the bid
+ *  cost path in lib/project-totals.ts, so install hours count exactly when the
+ *  install cost does. Line-carried install minutes stay inside the line rollup. */
+export function subInstallHours(sub: SubRow): number {
+  const prefill: InstallPrefill = {
+    guys: sub.install_guys ?? null,
+    days: sub.install_days != null ? Number(sub.install_days) : null,
+    complexityPct:
+      sub.install_complexity_pct != null ? Number(sub.install_complexity_pct) : null,
+    ratePerHour: sub.install_rate_per_hour != null ? Number(sub.install_rate_per_hour) : null,
+    included: sub.install_included ?? false,
+  }
+  return computeInstallHours(prefill)
 }
 
 interface DeptRow {
@@ -91,7 +117,11 @@ export async function loadProjectDeptHours(
         // rollup below read `sub.quantity ?? 1`, so every ×N sub counted ONCE
         // on capacity / schedule / team / reports. Same bug project-totals had
         // (fixed 10-22).
-        .select('id, consumable_markup_pct, quantity')
+        // Install prefill columns ride along — install labor lives on the sub,
+        // not on estimate_lines (see subInstallHours).
+        .select(
+          'id, consumable_markup_pct, quantity, install_guys, install_days, install_complexity_pct, install_rate_per_hour, install_included',
+        )
         .eq('project_id', projectId),
       supabase
         .from('departments')
@@ -149,6 +179,17 @@ export async function loadProjectDeptHours(
         if (!deptId) continue
         deptHours[deptId] = (deptHours[deptId] || 0) + hrs
       }
+
+      // Install prefill hours (per-job, UNSCALED by quantity). Always fold into
+      // the total; add to the install dept bucket when the shop has one mapped.
+      const installHrs = subInstallHours(sub)
+      if (installHrs > 0) {
+        totalHours += installHrs
+        const installDeptId = keyToDeptId['install']
+        if (installDeptId) {
+          deptHours[installDeptId] = (deptHours[installDeptId] || 0) + installHrs
+        }
+      }
     }
 
     return { totalHours, deptHours }
@@ -175,7 +216,12 @@ export async function loadProjectsLaborHours(
   try {
     const [{ data: orgData }, { data: subsData }, rateBook] = await Promise.all([
       supabase.from('orgs').select('consumable_markup_pct, shop_rate').eq('id', orgId).single(),
-      supabase.from('subprojects').select('id, project_id, consumable_markup_pct, quantity').in('project_id', projectIds),
+      supabase
+        .from('subprojects')
+        .select(
+          'id, project_id, consumable_markup_pct, quantity, install_guys, install_days, install_complexity_pct, install_rate_per_hour, install_included',
+        )
+        .in('project_id', projectIds),
       loadRateBook(orgId),
     ])
     const subs = (subsData || []) as (SubRow & { project_id: string })[]
@@ -193,6 +239,13 @@ export async function loadProjectsLaborHours(
       const cur = (out[sub.project_id] ||= { total: 0, byDept: { eng: 0, cnc: 0, assembly: 0, finish: 0, install: 0 } })
       cur.total += rollup.totalHours
       for (const key of LABOR_DEPTS) cur.byDept[key] += rollup.hoursByDept[key] || 0
+
+      // Install prefill hours (per-job, UNSCALED by quantity) — see subInstallHours.
+      const installHrs = subInstallHours(sub)
+      if (installHrs > 0) {
+        cur.total += installHrs
+        cur.byDept.install += installHrs
+      }
     }
   } catch (err) {
     console.error('loadProjectsLaborHours', err)
