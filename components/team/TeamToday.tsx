@@ -137,7 +137,8 @@ export default function TeamToday() {
     if (!user?.id) { setPtoError('Your login isn’t linked to a user record, so the approval can’t be recorded.'); return }
     const member = team.find((m) => m.id === req.team_member_id)
     if (!member) { setPtoError('That request belongs to someone who is no longer on the roster.'); return }
-    void act(req.id, () => approvePtoRequest(req, user.id, member, hrs, pay))
+    // Plain approve sends no pay value, so it still works before migration 139.
+    void act(req.id, () => approvePtoRequest(req, user.id, member, hrs, pay === 'unpaid' ? 'unpaid' : undefined))
   }
   const mailto = accountantEmail({
     to: orgInfo?.accountant_email ?? null,
