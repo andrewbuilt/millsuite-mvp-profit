@@ -72,30 +72,25 @@ const NAV: GroupSpec[] = [
       // as /schedule, which it reads alongside.
       { href: '/engineering', label: 'Engineering', feature: 'schedule' },
       { href: '/capacity', label: 'Capacity', feature: 'capacity' },
+      // 119: completed + lost projects filed off the board. Display only.
+      // Under Projects since 2026-11-30 — it's where people look for an old job.
+      { href: '/archive', label: 'Archive' },
     ],
   },
   {
     label: 'Manage', // no href → not clickable; the label opens the dropdown
     tour: 'nav-manage',
     children: [
-      // Personal manager home. Ungated like Tasks — it's a view of work you
-      // already have access to, not a feature.
-      { href: '/pm', label: 'My day' },
-      { href: '/tasks', label: 'Tasks' },
-      { href: '/reports', label: 'Reports', feature: 'outcomes' },
-      { href: '/suggestions', label: 'Suggestions', feature: 'rate-book' },
-      { href: '/rate-book', label: 'Rate book', feature: 'rate-book' },
-      // Ungated: it's an address book, not a priced feature. Deliberately NOT
-      // next to the rate book in meaning — that prices jobs, this just says
-      // where to buy things. See migration 102.
-      { href: '/supplies', label: 'Supplies' },
+      // 2026-11-30 (Andrew): Manage is just these four. My day is the logo,
+      // Tasks has its own nav button, Suggestions + Reports moved into
+      // Settings, Archive moved under Projects, and /time folded into Team.
       { href: '/team', label: 'Team', feature: 'team' },
-      { href: '/time', label: 'Time' },
+      { href: '/rate-book', label: 'Rate book', feature: 'rate-book' },
+      // Ungated: it's an address book, not a priced feature. See migration 102.
+      { href: '/supplies', label: 'Supplies' },
       // Ungated on purpose: the walkthroughs are how someone learns the app,
       // so they can't sit behind a plan feature flag.
       { href: '/guides', label: 'Guides' },
-      // 119: completed + lost projects filed off the board. Display only.
-      { href: '/archive', label: 'Archive' },
     ],
   },
 ]

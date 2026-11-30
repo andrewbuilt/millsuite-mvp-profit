@@ -154,7 +154,7 @@ const WELCOME: Tour = {
       route: '/sales/kanban',
       target: 'nav-manage',
       title: 'Manage',
-      body: 'Your rate book, reports, team, and time tracking. The rate book is the engine. Everything you price pulls from it.',
+      body: 'Your team, rate book, supplies and guides. The rate book is the engine. Everything you price pulls from it.',
       placement: 'bottom',
     },
     {

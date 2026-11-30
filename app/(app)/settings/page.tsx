@@ -1194,6 +1194,34 @@ export default function SettingsPage() {
           </div>
         </div>
 
+        {/* Reports + Suggestions moved here from the Manage menu (Andrew,
+            2026-11-30): neither is in regular use yet, so they live with the
+            owner's tools instead of the everyday nav. */}
+        <div className="bg-white border border-[#E5E7EB] rounded-xl overflow-hidden mb-6">
+          <div className="px-6 py-4 flex items-center justify-between gap-4 flex-wrap">
+            <div>
+              <h2 className="text-base font-semibold">Reports &amp; suggestions</h2>
+              <p className="text-xs text-[#9CA3AF] mt-0.5">
+                Closed-job reports, and rate-book suggestions learned from real hours.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <Link
+                href="/reports"
+                className="px-3.5 py-2 text-xs font-semibold text-[#111] bg-white border border-[#E5E7EB] rounded-lg hover:bg-[#F9FAFB] transition-colors whitespace-nowrap"
+              >
+                Open reports
+              </Link>
+              <Link
+                href="/suggestions"
+                className="px-3.5 py-2 text-xs font-semibold text-[#111] bg-white border border-[#E5E7EB] rounded-lg hover:bg-[#F9FAFB] transition-colors whitespace-nowrap"
+              >
+                Open suggestions
+              </Link>
+            </div>
+          </div>
+        </div>
+
         {/* Business Info */}
         <div className="bg-white border border-[#E5E7EB] rounded-xl overflow-hidden mb-6">
           <div className="px-6 py-4 border-b border-[#E5E7EB]">
