@@ -23,7 +23,7 @@ import { computeBalance, setTimeOffPay, type PtoRequest } from '@/lib/pto'
 import { errorText } from '@/lib/error-text'
 import type { TeamMember } from '@/lib/shop-rate-setup'
 import {
-  addDays, availableHours, clampToToday, entryDay, entryHours, hoursByProject, keyOf, mondayOf,
+  addDays, availableHours, clampToToday, entryDay, entryHours, hoursByProject, isRunaway, keyOf, mondayOf,
   topSlices, weeklyTrend, type DayOverride, type RangeEntry,
 } from '@/lib/team-reports'
 import { loadEntries, loadOverrides, loadProjectNames } from '@/lib/team-data'
@@ -32,6 +32,7 @@ import HoursPie, { type PieSlice } from './HoursPie'
 import { MemberSettings } from './TeamSections'
 import { useTeamWorkspace } from './TeamWorkspace'
 import { useCallOut } from './TeamShell'
+import ClockOutFix, { type RunawayEntry } from './ClockOutFix'
 
 type Tab = 'overview' | 'time' | 'off' | 'reviews' | 'settings'
 const TABS: Array<{ k: Tab; label: string }> = [
@@ -188,7 +189,7 @@ function Overview({ member }: { member: TeamMember }) {
               {drill.map((e) => (
                 <div key={e.id} className="grid grid-cols-[110px_140px_minmax(0,1fr)_60px] gap-2.5 py-1.5 text-[13px]">
                   <span className="text-[#52525B]">{fmtDay(entryDay(e))}</span>
-                  <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : ' – now'}</span>
+                  <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : isRunaway(e) ? ' – left running' : ' – now'}</span>
                   <span className="text-[#52525B] truncate">{e.notes || ''}</span>
                   <span className="text-right font-semibold">{fmtH(entryHours(e))}</span>
                 </div>
@@ -230,6 +231,7 @@ function TimeTab({ member }: { member: TeamMember }) {
   const today = keyOf(new Date())
   const [weekStart, setWeekStart] = useState(mondayOf(today))
   const [entries, setEntries] = useState<RangeEntry[]>([])
+  const [runaway, setRunaway] = useState<RunawayEntry[]>([])
   const [names, setNames] = useState<Record<string, string>>({})
   const [projects, setProjects] = useState<ProjectOpt[]>([])
   const [adding, setAdding] = useState(false)
@@ -242,9 +244,16 @@ function TimeTab({ member }: { member: TeamMember }) {
 
   const load = useCallback(async () => {
     if (!org?.id || !member.user_id) return
-    const es = await loadEntries(org.id, weekStart, weekEnd, [member.user_id])
+    const [es, open] = await Promise.all([
+      loadEntries(org.id, weekStart, weekEnd, [member.user_id]),
+      // Any clock they left running, whatever week it started in.
+      supabase.from('time_entries').select('id, started_at, ended_at, project_id')
+        .eq('org_id', org.id).eq('user_id', member.user_id).is('ended_at', null),
+    ])
+    const left = ((open.data || []) as Array<RunawayEntry & { ended_at: string | null }>).filter((e) => e.started_at && isRunaway(e))
     setEntries(es)
-    setNames(await loadProjectNames(es.map((e) => e.project_id)))
+    setRunaway(left)
+    setNames(await loadProjectNames([...es.map((e) => e.project_id), ...left.map((e) => e.project_id)]))
   }, [org?.id, member.user_id, weekStart, weekEnd])
   useEffect(() => { void load().catch((e) => setErr(errorText(e, 'Couldn’t load the time.'))) }, [load])
   useEffect(() => {
@@ -329,6 +338,15 @@ function TimeTab({ member }: { member: TeamMember }) {
         </div>
       )}
       {err && <div className="px-5 py-2 text-[13px] text-[#B91C1C] bg-[#FEF2F2]">{err}</div>}
+      {runaway.map((r) => (
+        <div key={r.id} className="px-5 py-3.5 border-b border-[#FEE2E2] bg-[#FEF2F2]">
+          <div className="text-[14px] font-semibold text-[#991B1B]">Clock left running</div>
+          <div className="text-[13px] text-[#7F1D1D] mt-0.5 mb-2">
+            Clocked in {fmtDay(keyOf(new Date(r.started_at)))} at {fmtTime(r.started_at)} on {(r.project_id && names[r.project_id]) || 'shop time'}. Not counted until you set when they left.
+          </div>
+          <ClockOutFix entry={r} editorId={user?.id ?? null} onDone={() => void load()} />
+        </div>
+      ))}
       {entries.length === 0 && <div className="px-5 py-6 text-[13px] text-[#71717A]">No time tracked this week.</div>}
       {entries.map((e) => editing === e.id ? (
         <div key={e.id} className="flex gap-2 items-center px-5 py-2.5 border-t border-[#F4F4F5] flex-wrap bg-[#FAFAF9]">
@@ -345,13 +363,13 @@ function TimeTab({ member }: { member: TeamMember }) {
       ) : (
         <div key={e.id} className="grid grid-cols-[110px_140px_minmax(0,1fr)_60px_auto] gap-2.5 px-5 py-2.5 border-t border-[#F4F4F5] items-center text-[13px]">
           <span className="text-[#52525B]">{fmtDay(entryDay(e))}</span>
-          <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : ' – now'}</span>
+          <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : isRunaway(e) ? ' – left running' : ' – now'}</span>
           <span className="truncate">
             {(e.project_id && names[e.project_id]) || 'Shop time'}
             {e.notes ? <span className="text-[#71717A]"> · {e.notes}</span> : null}
             {e.needs_review && <span className="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#854D0E]">their own edit · needs approval</span>}
           </span>
-          <span className="text-right font-semibold">{fmtH(entryHours(e))}</span>
+          <span className="text-right font-semibold">{isRunaway(e) ? <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#FEE2E2] text-[#991B1B]">left running</span> : fmtH(entryHours(e))}</span>
           <span className="flex gap-1.5 justify-end">
             {e.ended_at && <button onClick={() => { setEditing(e.id); setEdit({ hours: ((Number(e.duration_minutes) || 0) / 60).toFixed(2), projectId: e.project_id || '' }) }} className="h-8 px-2.5 rounded-lg border border-[#E4E4E7] text-[13px]">Edit</button>}
             {e.ended_at && <button onClick={() => void remove(e)} className="h-8 px-2.5 rounded-lg border border-[#E4E4E7] text-[13px] text-[#B91C1C]">Delete</button>}

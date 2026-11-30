@@ -7,7 +7,9 @@
 // Right, "Needs you": call-outs to settle (PTO or unpaid), the accountant list,
 // time-off requests, crew time edits, reviews coming up.
 // Every write is an existing one: approvePtoRequest / denyPtoRequest (lib/pto,
-// with 139's pay), setTimeOffPay, markAccountantSent, CrewEdits.
+// with 139's pay), setTimeOffPay, markAccountantSent, CrewEdits, ClockOutFix.
+// A clock left running (isRunaway: open from an earlier day or > 12h) is pulled
+// out of "On the clock now" and flagged at the top with a one-step clock-out.
 // ============================================================================
 
 import Link from 'next/link'
@@ -25,8 +27,10 @@ import { errorText } from '@/lib/error-text'
 import { useTeamWorkspace } from '@/components/team/TeamWorkspace'
 import { UpcomingReviewsSection } from '@/components/team/TeamSections'
 import { useCallOut } from '@/components/team/TeamShell'
+import ClockOutFix from '@/components/team/ClockOutFix'
+import { isRunaway } from '@/lib/team-reports'
 
-interface OpenEntry { user_id: string; project_id: string | null; started_at: string | null; ended_at: string | null; duration_minutes: number | null }
+interface OpenEntry { id: string; user_id: string; project_id: string | null; started_at: string | null; ended_at: string | null; duration_minutes: number | null }
 interface Override { team_member_id: string | null; reason: string | null; hours_reduction: number | null; is_full_day: boolean | null }
 
 const card = 'bg-white border border-[#E4E4E7] rounded-xl'
@@ -67,7 +71,7 @@ export default function TeamToday() {
     if (!org?.id) return
     const midnight = new Date(); midnight.setHours(0, 0, 0, 0)
     const [{ data: es }, { data: ov }, { data: ds }, orgRes] = await Promise.all([
-      supabase.from('time_entries').select('user_id, project_id, started_at, ended_at, duration_minutes')
+      supabase.from('time_entries').select('id, user_id, project_id, started_at, ended_at, duration_minutes')
         .eq('org_id', org.id).or(`started_at.gte.${midnight.toISOString()},ended_at.is.null`),
       supabase.from('capacity_overrides').select('team_member_id, reason, hours_reduction, is_full_day')
         .eq('org_id', org.id).eq('override_date', today),
@@ -115,12 +119,16 @@ export default function TeamToday() {
     return out
   }, [overrides, active, ptoRequests, today])
 
-  const onClock = useMemo(() => entries.filter((e) => !e.ended_at && memberByUser.has(e.user_id))
+  const runaway = useMemo(() => entries.filter((e) => isRunaway(e) && e.started_at)
+    .map((e) => ({ m: memberByUser.get(e.user_id) || null, e }))
+    .sort((a, b) => String(a.e.started_at).localeCompare(String(b.e.started_at))), [entries, memberByUser])
+  const onClock = useMemo(() => entries.filter((e) => !e.ended_at && !isRunaway(e) && memberByUser.has(e.user_id))
     .map((e) => ({ m: memberByUser.get(e.user_id)!, e })).sort((a, b) => (a.m.name || '').localeCompare(b.m.name || '')), [entries, memberByUser])
 
   const notIn = useMemo(() => {
     if (!isWeekday || holiday) return []
-    const tracked = new Set(entries.map((e) => e.user_id))
+    // A clock left on from an earlier day doesn't count as being in today.
+    const tracked = new Set(entries.filter((e) => !isRunaway(e)).map((e) => e.user_id))
     const out = new Set(outToday.filter((o) => o.partHours == null).map((o) => o.id))
     return active.filter((m) => m.user_id && m.billable !== false && !tracked.has(m.user_id) && !out.has(m.id))
   }, [active, entries, outToday, isWeekday, holiday])
@@ -159,10 +167,35 @@ export default function TeamToday() {
         <span className="px-3 py-1.5 bg-white border border-[#E4E4E7] rounded-full">{onClock.length} clocked in</span>
         <span className="px-3 py-1.5 bg-white border border-[#E4E4E7] rounded-full">{outToday.length} out</span>
         {notIn.length > 0 && <span className="px-3 py-1.5 bg-[#FFEDD5] text-[#9A3412] rounded-full font-medium">{notIn.length} not clocked in</span>}
+        {runaway.length > 0 && <span className="px-3 py-1.5 bg-[#FEE2E2] text-[#991B1B] rounded-full font-medium">{runaway.length} {runaway.length === 1 ? 'clock' : 'clocks'} left running</span>}
       </div>
 
       <div className="flex flex-wrap gap-6 items-start">
         <div className="flex-[999_1_560px] min-w-0 flex flex-col gap-5">
+          {runaway.length > 0 && (
+            <section className="bg-white border border-[#FCA5A5] rounded-xl overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#FEE2E2] bg-[#FEF2F2]">
+                <h2 className="text-[16px] font-semibold text-[#991B1B]">Clock left running</h2>
+                <div className="text-[13px] text-[#7F1D1D] mt-0.5">These hours aren’t counted anywhere until you set when they actually left.</div>
+              </div>
+              {runaway.map(({ m, e }) => {
+                const started = new Date(e.started_at!)
+                const days = Math.floor((Date.now() - started.getTime()) / 86400000)
+                return (
+                  <div key={e.id} className="px-5 py-3.5 border-t border-[#F4F4F5] first:border-t-0">
+                    <div className="flex items-baseline gap-2 flex-wrap">
+                      {m ? <Link href={`/team/people/${m.id}?tab=time`} className="font-semibold hover:underline">{m.name}</Link> : <span className="font-semibold">Former team member</span>}
+                      <span className="text-[#52525B] text-[14px]">{(e.project_id && projectNames[e.project_id]) || 'Shop time'}</span>
+                    </div>
+                    <div className="text-[13px] text-[#52525B] mt-0.5 mb-2">
+                      Clocked in {fmtDay(localISO(started))} at {fmtTime(e.started_at)} · still running {days >= 1 ? `${days} ${days === 1 ? 'day' : 'days'}` : `${Math.floor((Date.now() - started.getTime()) / 3600000)}h`}
+                    </div>
+                    <ClockOutFix entry={{ id: e.id, started_at: e.started_at!, project_id: e.project_id }} editorId={user?.id ?? null} onDone={() => setRefresh((n) => n + 1)} />
+                  </div>
+                )
+              })}
+            </section>
+          )}
           {outToday.length > 0 && (
             <section className={`${card} overflow-hidden`}>
               <h2 className="px-5 py-4 text-[16px] font-semibold border-b border-[#F4F4F5]">Out today</h2>

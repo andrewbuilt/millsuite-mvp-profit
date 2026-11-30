@@ -96,7 +96,42 @@ export function availableHours(m: MemberLite, from: string, to: string, override
   return weekdaysBetween(from, to).reduce((s, d) => s + Math.max(0, daily - hoursOut(m.id, d, overrides, daily)), 0)
 }
 
+/** A clock still running from an earlier day, or for more than this many hours, was left on by mistake. */
+export const RUNAWAY_HOURS = 12
+
+/** True when an open clock-in looks forgotten: started before today, or running > RUNAWAY_HOURS. */
+export function isRunaway(e: Pick<RangeEntry, 'started_at' | 'ended_at'>, nowMs = Date.now()): boolean {
+  if (e.ended_at || !e.started_at) return false
+  const start = new Date(e.started_at)
+  if (keyOf(start) < keyOf(new Date(nowMs))) return true
+  return (nowMs - start.getTime()) / 3600000 > RUNAWAY_HOURS
+}
+
+// ── Fixing a runaway clock (ClockOutFix) ─────────────────────────────────────
+function pad2(n: number) { return String(n).padStart(2, '0') }
+/** "HH:MM" local. */
+function hhmm(d: Date) { return `${pad2(d.getHours())}:${pad2(d.getMinutes())}` }
+
+/** A sensible default leave time: 3:30 PM on the start day, or 8h after start if they came in late. */
+export function defaultClockOut(startedAt: string): string {
+  const s = new Date(startedAt)
+  const guess = new Date(s); guess.setHours(15, 30, 0, 0)
+  if (guess.getTime() <= s.getTime()) return hhmm(new Date(Math.min(s.getTime() + 8 * 3600000, new Date(s).setHours(23, 59, 0, 0))))
+  return hhmm(guess)
+}
+
+/** The ended_at for a picked time, on the day the clock started. Null if it isn't after the start. */
+export function clockOutAt(startedAt: string, time: string): Date | null {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(time)
+  if (!m) return null
+  const s = new Date(startedAt)
+  const end = new Date(s); end.setHours(Number(m[1]), Number(m[2]), 0, 0)
+  return end.getTime() > s.getTime() ? end : null
+}
+
+/** Hours on an entry. A runaway clock counts 0 until someone sets its clock-out, so it can't inflate reports. */
 export function entryHours(e: Pick<RangeEntry, 'started_at' | 'ended_at' | 'duration_minutes'>, nowMs = Date.now()): number {
+  if (isRunaway(e, nowMs)) return 0
   if (!e.ended_at && e.started_at) return Math.max(0, (nowMs - new Date(e.started_at).getTime()) / 3600000)
   return (Number(e.duration_minutes) || 0) / 60
 }

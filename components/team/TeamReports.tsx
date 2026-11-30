@@ -16,7 +16,7 @@ import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 import { isActiveMember } from '@/lib/team-lifecycle'
 import {
-  addDays, availableHours, callOutStats, clampToToday, entryDay, entryHours, hoursByProject, keyOf,
+  addDays, availableHours, callOutStats, clampToToday, entryDay, entryHours, hoursByProject, isRunaway, keyOf,
   periodRange, topSlices, type DayOverride, type PeriodKind, type RangeEntry,
 } from '@/lib/team-reports'
 import { holidaySet, loadEntries, loadOverrides, loadProjectNames } from '@/lib/team-data'
@@ -135,6 +135,11 @@ export default function TeamReports() {
         <section className={`${card} flex-[1_1_520px] min-w-0 p-5`}>
           <h2 className="text-[16px] font-semibold">Where the time went</h2>
           <p className="text-[13px] text-[#52525B] mt-1 mb-4">The full ring is available hours{availRange.to < range.to ? ' so far' : ''}. Click a job to see the clock-ins.</p>
+          {entries.some((e) => isRunaway(e)) && (
+            <div className="mb-4 text-[13px] text-[#991B1B] bg-[#FEF2F2] border border-[#FECACA] rounded-lg px-3 py-2">
+              {entries.filter((e) => isRunaway(e)).length === 1 ? 'A clock was' : `${entries.filter((e) => isRunaway(e)).length} clocks were`} left running and {entries.filter((e) => isRunaway(e)).length === 1 ? 'isn’t' : 'aren’t'} counted here. Fix it on the <Link href="/team" className="font-semibold underline">Today</Link> page.
+            </div>
+          )}
           {loading ? <div className="text-[13px] text-[#71717A]">Loading…</div> : (
             <HoursPie available={available} slices={slices} selected={picked} onSelect={(k) => setPicked((p) => (p === k ? null : k))} />
           )}
@@ -145,7 +150,7 @@ export default function TeamReports() {
                 {drill.map((e) => (
                   <div key={e.id} className="grid grid-cols-[110px_130px_minmax(0,1fr)_60px] gap-2.5 py-1.5 text-[13px] border-t border-[#FAFAF9]">
                     <span className="text-[#52525B]">{fmtDay(entryDay(e))}</span>
-                    <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : ' – now'}</span>
+                    <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : isRunaway(e) ? ' – left running' : ' – now'}</span>
                     <span className="text-[#52525B] truncate">{(e.user_id && memberByUser.get(e.user_id)?.name) || 'Former team member'}{picked === 'other' && e.project_id ? ` · ${names[e.project_id] || ''}` : ''}</span>
                     <span className="text-right font-semibold">{fmtH(entryHours(e))}</span>
                   </div>

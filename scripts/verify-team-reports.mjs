@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import {
   availableHours, hoursOut, weekdaysBetween, periodRange, clampToToday, hoursByProject, topSlices,
   afterLongWeekend, callOutStats, weeklyTrend, mondayOf,
+  isRunaway, entryHours, clockOutAt, defaultClockOut, RUNAWAY_HOURS,
 } from '../lib/team-reports.ts'
 
 let pass = 0, fail = 0
@@ -92,6 +93,33 @@ const sect = fs.readFileSync('components/team/TeamSections.tsx', 'utf8')
 ok(/<AccountControls/.test(sect) && /<LifecycleControls/.test(sect) && /<DeptSplitEditor/.test(sect) && /label="Home address"/.test(sect), 'person Settings carries login controls, lifecycle, capacity split and home address')
 ok(/address: true/.test(fs.readFileSync('lib/team-merge.ts', 'utf8')) && /address: \(m as/.test(fs.readFileSync('lib/shop-rate-setup.ts', 'utf8')), 'address survives load + merge')
 ok(/dept_split:\s*\n?\s*\(m as/.test(fs.readFileSync('lib/shop-rate-setup.ts', 'utf8')), 'a pinned dept split now survives the load allowlist')
+
+console.log('\nclock left running')
+{
+  const at = (s) => new Date(s).getTime()
+  const now = at('2026-11-30T11:35:00')
+  const kaleigh = { started_at: new Date('2026-11-25T09:57:00').toISOString(), ended_at: null, duration_minutes: null }
+  const today = { started_at: new Date('2026-11-30T07:00:00').toISOString(), ended_at: null, duration_minutes: null }
+  const long = { started_at: new Date('2026-11-30T00:30:00').toISOString(), ended_at: null, duration_minutes: null }
+  const closed = { started_at: new Date('2026-11-25T07:00:00').toISOString(), ended_at: new Date('2026-11-25T15:00:00').toISOString(), duration_minutes: 480 }
+  ok(isRunaway(kaleigh, now), 'open since an earlier day = left running')
+  ok(!isRunaway(today, now), 'open since this morning = on the clock')
+  ok(isRunaway(long, at('2026-11-30T13:00:00')) && RUNAWAY_HOURS === 12, 'open > 12h on the same day = left running')
+  ok(!isRunaway(closed, now), 'a closed entry is never left running')
+  ok(entryHours(kaleigh, now) === 0, 'a runaway clock counts 0h (was 121.6h)')
+  ok(near(entryHours(today, now), 4 + 35 / 60), 'a live clock still counts up')
+  ok(entryHours(closed, now) === 8, 'closed entries count their minutes')
+  ok(hoursByProject([{ ...kaleigh, project_id: 'x' }], now).length === 0, 'a runaway clock adds no pie slice')
+  const end = clockOutAt(kaleigh.started_at, '15:30')
+  ok(end && end.getHours() === 15 && end.getMinutes() === 30 && end.getDate() === 25, 'clock-out lands on the day they clocked in')
+  ok(clockOutAt(kaleigh.started_at, '09:00') === null, 'a clock-out before clock-in is refused')
+  ok(defaultClockOut(kaleigh.started_at) === '15:30', 'default leave time is 3:30 PM')
+  ok(defaultClockOut(new Date('2026-11-25T16:00:00').toISOString()) === '23:59', 'a late clock-in defaults to 8h later, capped at midnight')
+}
+const today2 = fs.readFileSync('components/team/TeamToday.tsx', 'utf8')
+ok(/!isRunaway\(e\) && memberByUser/.test(today2) && /<ClockOutFix/.test(today2) && /filter\(\(e\) => !isRunaway\(e\)\)\.map\(\(e\) => e\.user_id\)/.test(today2), 'Today: runaway clocks leave "On the clock", get flagged with a fix, and don’t count as clocked in')
+ok(/\.is\('ended_at', null\)/.test(fs.readFileSync('components/team/ClockOutFix.tsx', 'utf8')), 'the fix only closes a clock that is still open')
+ok(/<ClockOutFix/.test(fs.readFileSync('components/team/PersonView.tsx', 'utf8')), 'person Time tab shows the fix whatever week the clock started')
 
 console.log(`\n${fail ? 'FAIL' : 'PASS'} — ${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)
