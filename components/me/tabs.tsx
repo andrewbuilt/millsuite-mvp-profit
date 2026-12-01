@@ -357,9 +357,14 @@ export function HistoryTab({
   projects,
   orgId,
   userId,
+  focusDay,
 }: {
   entries: TimeEntry[]
   onChanged: () => Promise<void>
+  /** Set when the list is narrowed to ONE day (the morning greeting's
+   *  "review your time" link): `entries` is that day's, and the header says
+   *  which day with a way back to everything. */
+  focusDay?: { label: string; onShowAll: () => void } | null
   email: string | null
   /** Names each row, and the project picker when a row is edited. */
   projects: Array<{ id: string; name: string }>
@@ -389,14 +394,31 @@ export function HistoryTab({
     iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''
   return (
     <div className="space-y-1.5">
-      <div className="text-xs font-semibold text-[#6B7280] uppercase tracking-wide mb-1">
-        Recent entries
-      </div>
+      {focusDay ? (
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <div className="min-w-0">
+            <div className="text-xs font-semibold text-[#6B7280] uppercase tracking-wide">{focusDay.label}</div>
+            <div className="text-[13px] font-mono text-[#111]">
+              {fmtActualHours(entries.reduce((s, e) => s + (e.duration_minutes || 0), 0))} tracked
+            </div>
+          </div>
+          <button
+            onClick={focusDay.onShowAll}
+            className="flex-shrink-0 min-h-[44px] px-3 text-xs font-semibold text-[#2563EB]"
+          >
+            Show all recent
+          </button>
+        </div>
+      ) : (
+        <div className="text-xs font-semibold text-[#6B7280] uppercase tracking-wide mb-1">
+          Recent entries
+        </div>
+      )}
       <div className="text-[11px] text-[#9CA3AF] -mt-0.5 mb-1">
         Fix your own time here — every change is shown to your manager.
       </div>
       {entries.length === 0 ? (
-        <div className="text-xs text-[#9CA3AF] py-2">No time logged yet.</div>
+        <div className="text-xs text-[#9CA3AF] py-2">{focusDay ? 'Nothing tracked that day.' : 'No time logged yet.'}</div>
       ) : (
         entries.map((e) => (
           <HistoryRow

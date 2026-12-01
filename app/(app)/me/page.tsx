@@ -41,8 +41,12 @@ import { elapsedLabel } from '@/components/me/clockin-flow'
 import { isShopEntry, jobLabel } from '@/lib/shop-work'
 import RunawayCard from '@/components/team/RunawayCard'
 import { loadRunawayRows } from '@/lib/runaway-ack'
-import { loadProjectNames } from '@/lib/team-data'
-import { runawayAlert, type RunawayRow } from '@/lib/team-reports'
+import { loadEntries, loadOverrides, loadProjectNames } from '@/lib/team-data'
+import { addDays, dailyHours, keyOf, parseKey, runawayAlert, type RunawayRow } from '@/lib/team-reports'
+import { MorningGreeting } from '@/components/me/morning-greeting'
+import {
+  GREETING_LOOKBACK_DAYS, greetingSeen, greetingStampKey, morningGreeting, type Greeting,
+} from '@/lib/morning-greeting'
 
 // The four tab bodies live in components/me/tabs.tsx — see the note there for
 // why they can't sit in this file. Tracked time renders through the shared
@@ -202,6 +206,61 @@ export default function MePage() {
     await refresh()
   }
 
+  // ── Morning greeting ──
+  // Worked out HERE, in the browser, from the device's local day — no cron.
+  // Once the person dismisses it (or opens the review), a localStorage stamp
+  // keeps it away for the rest of that day on this device. Any failure to
+  // load = no message: better silent than wrong about someone's day.
+  const [greeting, setGreeting] = useState<Greeting | null>(null)
+  /** A day the History tab is narrowed to (the greeting's review link). */
+  const [reviewDay, setReviewDay] = useState<string | null>(null)
+  const [reviewEntries, setReviewEntries] = useState<TimeEntry[]>([])
+  const meId = me?.id
+  const meHours = me?.hours_per_week
+  const meStart = me?.start_date
+  const meFirst = (user?.name || me?.name || '').trim().split(/\s+/)[0] || 'there'
+  useEffect(() => {
+    if (!ready || !orgId || !userId || !meId) return
+    const today = keyOf(new Date())
+    let seen = false
+    try { seen = greetingSeen(window.localStorage.getItem(greetingStampKey(userId)), today) } catch { /* private mode: just show it */ }
+    if (seen) return
+    let cancelled = false
+    const from = addDays(today, -GREETING_LOOKBACK_DAYS)
+    const to = addDays(today, -1)
+    Promise.all([loadEntries(orgId, from, to, [userId]), loadOverrides(orgId, from, to)])
+      .then(([entries, overrides]) => {
+        if (cancelled) return
+        setGreeting(morningGreeting({
+          today, firstName: meFirst, memberId: meId, entries, overrides, timeOff: ptoRequests,
+          dailyHours: dailyHours({ hours_per_week: meHours }), startDate: meStart,
+        }))
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
+    // ptoRequests is read once, at first load — the greeting isn't recomputed as the page polls.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, orgId, userId, meId, meHours, meStart, meFirst])
+
+  function dismissGreeting() {
+    setGreeting(null)
+    try { if (userId) window.localStorage.setItem(greetingStampKey(userId), keyOf(new Date())) } catch { /* fine */ }
+  }
+
+  // The review link: History, narrowed to that one day's entries.
+  const loadReviewDay = useCallback(async (day: string) => {
+    if (!userId) return
+    setReviewEntries(await loadEntriesInRange(userId, day, day))
+  }, [userId])
+  function reviewGreetingDay() {
+    if (!greeting) return
+    const day = greeting.day
+    setReviewDay(day)
+    setTab('history')
+    void loadReviewDay(day)
+    dismissGreeting()
+  }
+
   // ── Shop work (140) ──
   // ⛔ NEVER AUTOMATIC. The button only opens the confirm; the clock-in
   // happens on the confirm's own button. Same apiClockIn as a project (no
@@ -285,6 +344,8 @@ export default function MePage() {
         )}
       </div>
 
+      {greeting && <MorningGreeting greeting={greeting} onReview={reviewGreetingDay} onDismiss={dismissGreeting} />}
+
       {/* ⛔ A CLOCK I LEFT RUNNING — the same red card my manager sees (140).
           It stays until BOTH of us have pressed Got it; setting the clock-out
           here doesn't clear theirs. Shown on every tab, above everything. */}
@@ -363,8 +424,19 @@ export default function MePage() {
       )}
       {tab === 'history' && (
         <HistoryTab
-          entries={recent}
-          onChanged={refresh}
+          entries={reviewDay ? reviewEntries : recent}
+          onChanged={async () => {
+            await refresh()
+            if (reviewDay) await loadReviewDay(reviewDay)
+          }}
+          focusDay={
+            reviewDay
+              ? {
+                  label: parseKey(reviewDay).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }),
+                  onShowAll: () => setReviewDay(null),
+                }
+              : null
+          }
           email={authUser?.email ?? null}
           projects={projects}
           orgId={orgId!}
