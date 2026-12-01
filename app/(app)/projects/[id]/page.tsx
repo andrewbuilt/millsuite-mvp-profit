@@ -149,6 +149,7 @@ import ClientPicker from '@/components/project/ClientPicker'
 import NewSubprojectModal from '@/components/project/NewSubprojectModal'
 import { DuplicateProjectModal } from '@/components/project/DuplicateProjectModal'
 import LeadSourcePill from '@/components/project/LeadSourcePill'
+import DueDatePill from '@/components/project/DueDatePill'
 import CoDraftPanel from '@/components/project/CoDraftPanel'
 import NewScopeDraftModal from '@/components/project/NewScopeDraftModal'
 import ReviseScopeModal, { type ContractLine } from '@/components/project/ReviseScopeModal'
@@ -1858,6 +1859,14 @@ export default function ProjectCoverPage() {
                   </button>
                   <ImportedBadge importedAt={project.imported_at} />
                   {practiceIds.has(project.id) && <PracticeBadge />}
+                  {/* Internal due date (141) = install done. Planning target only. */}
+                  <span className="ml-3">
+                    <DueDatePill
+                      projectId={projectId}
+                      initial={(project as { due_date?: string | null }).due_date ?? null}
+                      done={project.stage === 'installed' || project.stage === 'complete'}
+                    />
+                  </span>
                 </>
               )}
             </h1>
