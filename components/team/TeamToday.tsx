@@ -10,6 +10,8 @@
 // with 139's pay), setTimeOffPay, markAccountantSent, CrewEdits, ClockOutFix.
 // A clock left running (isRunaway: open from an earlier day or > 12h) is pulled
 // out of "On the clock now" and flagged at the top with a one-step clock-out.
+// 140: the worker sees the same card on /me; each side presses its own Got it
+// and the card stays here until BOTH have (RunawayCard / lib/runaway-ack).
 // ============================================================================
 
 import { SHOP_WORK_LABEL } from '@/lib/shop-work'
@@ -28,8 +30,9 @@ import { errorText } from '@/lib/error-text'
 import { useTeamWorkspace } from '@/components/team/TeamWorkspace'
 import { UpcomingReviewsSection } from '@/components/team/TeamSections'
 import { useCallOut } from '@/components/team/TeamShell'
-import ClockOutFix from '@/components/team/ClockOutFix'
-import { isRunaway } from '@/lib/team-reports'
+import RunawayCard from '@/components/team/RunawayCard'
+import { loadRunawayRows } from '@/lib/runaway-ack'
+import { isRunaway, runawayAlert, type RunawayRow } from '@/lib/team-reports'
 
 interface OpenEntry { id: string; user_id: string; project_id: string | null; started_at: string | null; ended_at: string | null; duration_minutes: number | null }
 interface Override { team_member_id: string | null; reason: string | null; hours_reduction: number | null; is_full_day: boolean | null }
@@ -61,6 +64,7 @@ export default function TeamToday() {
   } = useTeamWorkspace()
   const today = localISO()
   const [entries, setEntries] = useState<OpenEntry[]>([])
+  const [runawayRows, setRunawayRows] = useState<RunawayRow[]>([])
   const [overrides, setOverrides] = useState<Override[]>([])
   const [projectNames, setProjectNames] = useState<Record<string, string>>({})
   const [depts, setDepts] = useState<Record<string, string>>({})
@@ -81,6 +85,8 @@ export default function TeamToday() {
     ])
     const list = (es || []) as OpenEntry[]
     setEntries(list)
+    // Clocks still running + fixed ones someone hasn't seen yet (140).
+    setRunawayRows(await loadRunawayRows(org.id).catch(() => list.filter((e) => isRunaway(e) && e.started_at) as RunawayRow[]))
     setOverrides((ov || []) as Override[])
     setDepts(Object.fromEntries(((ds || []) as Array<{ id: string; name: string }>).map((d) => [d.id, d.name])))
     // Pre-139 the accountant column isn't there yet: fall back to the name.
@@ -120,9 +126,9 @@ export default function TeamToday() {
     return out
   }, [overrides, active, ptoRequests, today])
 
-  const runaway = useMemo(() => entries.filter((e) => isRunaway(e) && e.started_at)
-    .map((e) => ({ m: memberByUser.get(e.user_id) || null, e }))
-    .sort((a, b) => String(a.e.started_at).localeCompare(String(b.e.started_at))), [entries, memberByUser])
+  const runaway = useMemo(() => runawayRows.filter((e) => runawayAlert(e))
+    .map((e) => ({ m: (e.user_id && memberByUser.get(e.user_id)) || null, e })), [runawayRows, memberByUser])
+  const stillRunning = runaway.filter(({ e }) => !e.ended_at).length
   const onClock = useMemo(() => entries.filter((e) => !e.ended_at && !isRunaway(e) && memberByUser.has(e.user_id))
     .map((e) => ({ m: memberByUser.get(e.user_id)!, e })).sort((a, b) => (a.m.name || '').localeCompare(b.m.name || '')), [entries, memberByUser])
 
@@ -168,7 +174,7 @@ export default function TeamToday() {
         <span className="px-3 py-1.5 bg-white border border-[#E4E4E7] rounded-full">{onClock.length} clocked in</span>
         <span className="px-3 py-1.5 bg-white border border-[#E4E4E7] rounded-full">{outToday.length} out</span>
         {notIn.length > 0 && <span className="px-3 py-1.5 bg-[#FFEDD5] text-[#9A3412] rounded-full font-medium">{notIn.length} not clocked in</span>}
-        {runaway.length > 0 && <span className="px-3 py-1.5 bg-[#FEE2E2] text-[#991B1B] rounded-full font-medium">{runaway.length} {runaway.length === 1 ? 'clock' : 'clocks'} left running</span>}
+        {stillRunning > 0 && <span className="px-3 py-1.5 bg-[#FEE2E2] text-[#991B1B] rounded-full font-medium">{stillRunning} {stillRunning === 1 ? 'clock' : 'clocks'} left running</span>}
       </div>
 
       <div className="flex flex-wrap gap-6 items-start">
@@ -177,24 +183,24 @@ export default function TeamToday() {
             <section className="bg-white border border-[#FCA5A5] rounded-xl overflow-hidden">
               <div className="px-5 py-4 border-b border-[#FEE2E2] bg-[#FEF2F2]">
                 <h2 className="text-[16px] font-semibold text-[#991B1B]">Clock left running</h2>
-                <div className="text-[13px] text-[#7F1D1D] mt-0.5">These hours aren’t counted anywhere until you set when they actually left.</div>
+                <div className="text-[13px] text-[#7F1D1D] mt-0.5">Hours aren’t counted until the clock-out is set. Each one stays here until you and the person have both pressed Got it.</div>
               </div>
-              {runaway.map(({ m, e }) => {
-                const started = new Date(e.started_at!)
-                const days = Math.floor((Date.now() - started.getTime()) / 86400000)
-                return (
-                  <div key={e.id} className="px-5 py-3.5 border-t border-[#F4F4F5] first:border-t-0">
-                    <div className="flex items-baseline gap-2 flex-wrap">
-                      {m ? <Link href={`/team/people/${m.id}?tab=time`} className="font-semibold hover:underline">{m.name}</Link> : <span className="font-semibold">Former team member</span>}
-                      <span className="text-[#52525B] text-[14px]">{(e.project_id && projectNames[e.project_id]) || SHOP_WORK_LABEL}</span>
-                    </div>
-                    <div className="text-[13px] text-[#52525B] mt-0.5 mb-2">
-                      Clocked in {fmtDay(localISO(started))} at {fmtTime(e.started_at)} · still running {days >= 1 ? `${days} ${days === 1 ? 'day' : 'days'}` : `${Math.floor((Date.now() - started.getTime()) / 3600000)}h`}
-                    </div>
-                    <ClockOutFix entry={{ id: e.id, started_at: e.started_at!, project_id: e.project_id }} editorId={user?.id ?? null} onDone={() => setRefresh((n) => n + 1)} />
+              {runaway.map(({ m, e }) => (
+                <div key={e.id} className="px-5 py-3.5 border-t border-[#F4F4F5] first:border-t-0">
+                  <div className="flex items-baseline gap-2 flex-wrap mb-0.5">
+                    {m ? <Link href={`/team/people/${m.id}?tab=time`} className="font-semibold hover:underline">{m.name}</Link> : <span className="font-semibold">Former team member</span>}
+                    {e.ended_at && <span className="text-[12px] font-semibold px-2 py-0.5 rounded-md bg-[#DCFCE7] text-[#166534]">Clock-out set</span>}
                   </div>
-                )
-              })}
+                  <RunawayCard
+                    entry={e}
+                    side="manager"
+                    jobName={(e.project_id && projectNames[e.project_id]) || SHOP_WORK_LABEL}
+                    workerName={m?.name || 'them'}
+                    editorId={user?.id ?? null}
+                    onChanged={() => setRefresh((n) => n + 1)}
+                  />
+                </div>
+              ))}
             </section>
           )}
           {outToday.length > 0 && (

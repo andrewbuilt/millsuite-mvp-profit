@@ -129,6 +129,73 @@ export function clockOutAt(startedAt: string, time: string): Date | null {
   return end.getTime() > s.getTime() ? end : null
 }
 
+// ── Runaway clock: BOTH sides acknowledge (migration 140) ───────────────────
+// A clock left running is shown to the manager (Team Today, the person's Time
+// tab) AND to the worker (/me). Each side has its own "Got it":
+//   manager → runaway_ack_manager_at        worker → runaway_ack_worker_at
+//
+// ⛔ THE CARD STAYS UP ON BOTH SURFACES UNTIL BOTH HAVE STAMPED. Setting the
+// clock-out is NOT the other side's acknowledgment — they still have to see
+// that it happened. Two rules follow, and both are deliberate:
+//   · Whoever SETS the clock-out has plainly seen it, so the fix stamps the
+//     fixer's own side. That is also what keeps a fixed entry on screen: a
+//     closed entry with exactly one stamp is "waiting on the other side".
+//   · A clock that is STILL OPEN keeps its card even with both stamps. It
+//     counts 0 hours until a human sets its clock-out (no auto-shutoff —
+//     working late is legitimate), so hiding it would lose the time quietly.
+export type AckSide = 'manager' | 'worker'
+export const ACK_SIDES: AckSide[] = ['manager', 'worker']
+export const ACK_COLUMN = { manager: 'runaway_ack_manager_at', worker: 'runaway_ack_worker_at' } as const
+
+export interface RunawayRow {
+  id: string
+  user_id?: string | null
+  project_id: string | null
+  started_at: string | null
+  ended_at: string | null
+  duration_minutes?: number | null
+  runaway_ack_manager_at?: string | null
+  runaway_ack_worker_at?: string | null
+}
+
+export interface RunawayAlert {
+  /** Still running — it needs a clock-out. False = fixed, waiting on a "Got it". */
+  open: boolean
+  acked: Record<AckSide, boolean>
+  /** The sides that haven't pressed Got it. */
+  waitingOn: AckSide[]
+}
+
+/** The runaway card for an entry, or null when there's nothing to show. */
+export function runawayAlert(e: Pick<RunawayRow, 'started_at' | 'ended_at' | 'runaway_ack_manager_at' | 'runaway_ack_worker_at'>, nowMs = Date.now()): RunawayAlert | null {
+  const acked = { manager: !!e.runaway_ack_manager_at, worker: !!e.runaway_ack_worker_at }
+  const waitingOn = ACK_SIDES.filter((s) => !acked[s])
+  if (isRunaway(e, nowMs)) return { open: true, acked, waitingOn }
+  // Closed: one stamp = the other side hasn't seen it yet. None = an ordinary
+  // entry (it never was a runaway card). Both = done.
+  if (e.ended_at && waitingOn.length === 1) return { open: false, acked, waitingOn }
+  return null
+}
+
+/** What "Got it" writes for one side. */
+export function runawayAckPatch(side: AckSide, nowISO = new Date().toISOString()): Record<string, string> {
+  return { [ACK_COLUMN[side]]: nowISO }
+}
+
+/** What setting the clock-out writes: the span, who edited it, and the FIXER's
+ *  own acknowledgment — never the other side's. Null if the time isn't after the start. */
+export function runawayFixPatch(startedAt: string, time: string, side: AckSide, editorId: string | null, nowISO = new Date().toISOString()): Record<string, unknown> | null {
+  const end = clockOutAt(startedAt, time)
+  if (!end) return null
+  return {
+    ended_at: end.toISOString(),
+    duration_minutes: Math.round((end.getTime() - new Date(startedAt).getTime()) / 60000),
+    edited_by: editorId,
+    edited_at: nowISO,
+    ...runawayAckPatch(side, nowISO),
+  }
+}
+
 /** Hours on an entry. A runaway clock counts 0 until someone sets its clock-out, so it can't inflate reports. */
 export function entryHours(e: Pick<RangeEntry, 'started_at' | 'ended_at' | 'duration_minutes'>, nowMs = Date.now()): number {
   if (isRunaway(e, nowMs)) return 0

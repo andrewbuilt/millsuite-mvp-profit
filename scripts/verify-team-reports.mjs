@@ -7,6 +7,7 @@ import {
   availableHours, hoursOut, weekdaysBetween, periodRange, clampToToday, hoursByProject, topSlices,
   afterLongWeekend, callOutStats, weeklyTrend, mondayOf,
   isRunaway, entryHours, clockOutAt, defaultClockOut, RUNAWAY_HOURS,
+  runawayAlert, runawayAckPatch, runawayFixPatch, ACK_COLUMN,
 } from '../lib/team-reports.ts'
 
 let pass = 0, fail = 0
@@ -126,9 +127,62 @@ console.log('\nclock left running')
   ok(defaultClockOut(new Date('2026-11-25T16:00:00').toISOString()) === '23:59', 'a late clock-in defaults to 8h later, capped at midnight')
 }
 const today2 = fs.readFileSync('components/team/TeamToday.tsx', 'utf8')
-ok(/!isRunaway\(e\) && memberByUser/.test(today2) && /<ClockOutFix/.test(today2) && /filter\(\(e\) => !isRunaway\(e\)\)\.map\(\(e\) => e\.user_id\)/.test(today2), 'Today: runaway clocks leave "On the clock", get flagged with a fix, and don’t count as clocked in')
-ok(/\.is\('ended_at', null\)/.test(fs.readFileSync('components/team/ClockOutFix.tsx', 'utf8')), 'the fix only closes a clock that is still open')
-ok(/<ClockOutFix/.test(fs.readFileSync('components/team/PersonView.tsx', 'utf8')), 'person Time tab shows the fix whatever week the clock started')
+const card = fs.readFileSync('components/team/RunawayCard.tsx', 'utf8')
+const fixSrc = fs.readFileSync('components/team/ClockOutFix.tsx', 'utf8')
+const ackLib = fs.readFileSync('lib/runaway-ack.ts', 'utf8')
+ok(/!isRunaway\(e\) && memberByUser/.test(today2) && /<RunawayCard/.test(today2) && /filter\(\(e\) => !isRunaway\(e\)\)\.map\(\(e\) => e\.user_id\)/.test(today2), 'Today: runaway clocks leave "On the clock now" and "tracked today", and get the card')
+ok(/<ClockOutFix/.test(card) && /\.is\('ended_at', null\)/.test(ackLib), 'the card carries the one-step fix, and the fix only closes a clock that is still open')
+ok(/<RunawayCard/.test(fs.readFileSync('components/team/PersonView.tsx', 'utf8')) && /loadRunawayRows\(org\.id, \[member\.user_id\]\)/.test(fs.readFileSync('components/team/PersonView.tsx', 'utf8')), 'person Time tab shows the card whatever week the clock started')
+
+console.log('\nclock left running — BOTH sides acknowledge (140)')
+{
+  const at = (s) => new Date(s).getTime()
+  const now = at('2026-12-01T09:40:00')
+  const startedAt = new Date('2026-11-30T07:02:00').toISOString()
+  const open = { started_at: startedAt, ended_at: null, runaway_ack_manager_at: null, runaway_ack_worker_at: null }
+  const a0 = runawayAlert(open, now)
+  ok(a0 && a0.open && a0.waitingOn.length === 2, 'a clock left running shows the card, waiting on both sides')
+  ok(runawayAlert({ ...open, started_at: new Date('2026-12-01T07:00:00').toISOString() }, now) === null, 'a clock started this morning is not a runaway — no card')
+  ok(ACK_COLUMN.manager === 'runaway_ack_manager_at' && ACK_COLUMN.worker === 'runaway_ack_worker_at', 'manager → runaway_ack_manager_at, worker → runaway_ack_worker_at')
+  ok(JSON.stringify(Object.keys(runawayAckPatch('worker', 'T'))) === '["runaway_ack_worker_at"]' && JSON.stringify(Object.keys(runawayAckPatch('manager', 'T'))) === '["runaway_ack_manager_at"]', 'Got it writes only your own side’s stamp')
+
+  // Got it on an OPEN clock: seen, but it still needs a clock-out.
+  const mgrSaw = { ...open, ...runawayAckPatch('manager', 'T') }
+  const a1 = runawayAlert(mgrSaw, now)
+  ok(a1 && a1.open && a1.acked.manager && JSON.stringify(a1.waitingOn) === '["worker"]', 'manager pressed Got it: card stays, "waiting on the worker to see this"')
+  const bothSawOpen = { ...mgrSaw, ...runawayAckPatch('worker', 'T') }
+  const a2 = runawayAlert(bothSawOpen, now)
+  ok(a2 && a2.open && a2.waitingOn.length === 0, 'both pressed Got it but the clock is STILL OPEN: the card stays (0h until a human sets the clock-out)')
+  ok(entryHours(bothSawOpen, now) === 0, '…and it still counts 0h — acknowledging never closes a clock (no auto-shutoff)')
+
+  // The fix ≠ the other side's acknowledgment.
+  const fix = runawayFixPatch(startedAt, '15:30', 'worker', 'u-austin', 'T')
+  ok(fix && fix.duration_minutes === 508 && new Date(fix.ended_at).getHours() === 15, 'the worker sets their clock-out: 7:02 AM → 3:30 PM = 508 minutes, on the day they clocked in')
+  ok(fix.runaway_ack_worker_at === 'T' && !('runaway_ack_manager_at' in fix), 'the fix stamps the FIXER’s side only — it never touches the manager’s')
+  ok(fix.edited_by === 'u-austin' && fix.edited_at === 'T', 'the fix records who set it')
+  const workerFixed = { ...open, ...fix }
+  const a3 = runawayAlert(workerFixed, now)
+  ok(a3 && !a3.open && JSON.stringify(a3.waitingOn) === '["manager"]', 'fixed by the worker: the card STAYS on both sides, waiting on the manager')
+  ok(entryHours({ ...workerFixed }, now) === 508 / 60, 'once fixed the hours count')
+  ok(runawayAlert({ ...workerFixed, ...runawayAckPatch('manager', 'T2') }, now) === null, 'manager presses Got it → both cleared → the card is gone')
+  const mfix = runawayFixPatch(startedAt, '15:30', 'manager', 'u-evan', 'T')
+  ok(mfix.runaway_ack_manager_at === 'T' && !('runaway_ack_worker_at' in mfix), 'fixed by the manager: the worker’s side is left for the worker')
+  const a4 = runawayAlert({ ...open, ...mfix }, now)
+  ok(a4 && !a4.open && JSON.stringify(a4.waitingOn) === '["worker"]', '…so the card stays until the worker presses Got it')
+  ok(runawayFixPatch(startedAt, '06:00', 'worker', 'u', 'T') === null, 'a clock-out before the clock-in is refused')
+  // Ordinary entries never grow a card.
+  ok(runawayAlert({ started_at: startedAt, ended_at: new Date('2026-11-30T15:30:00').toISOString(), runaway_ack_manager_at: null, runaway_ack_worker_at: null }, now) === null, 'an ordinary closed entry (no stamps) has no card')
+}
+ok(/side === 'manager' \? `Waiting on \$\{workerFirstName\} to see this` : 'Waiting on your manager to see this'/.test(card), 'the manager’s card names who hasn’t seen it ("Waiting on Austin to see this")')
+ok(/side="manager"/.test(today2) && /side="manager"/.test(fs.readFileSync('components/team/PersonView.tsx', 'utf8')), 'Team Today + the person Time tab act as the manager side')
+const mePage = fs.readFileSync('app/(app)/me/page.tsx', 'utf8')
+ok(/<RunawayCard/.test(mePage) && /side="worker"/.test(mePage) && /loadRunawayRows\(orgId, \[userId\]\)/.test(mePage), 'the worker app shows the SAME card for the worker’s own clocks, as the worker side')
+ok(/button=\{mine \? 'Set my clock-out' : 'Clock out'\}/.test(card) && /side=\{side\}/.test(card), 'the worker’s fix reads "Set my clock-out" and is the same one-step ClockOutFix')
+ok(/save\(entry, time, side, editorId\)/.test(fixSrc) && /runawayFixPatch\(entry\.started_at, time, side, editorId\)/.test(ackLib), 'ClockOutFix writes through the one fix rule')
+ok(/\.update\(runawayAckPatch\(side\)\)\.eq\('id', entryId\)\.select\('id'\)/.test(ackLib) && /if \(!data\?\.length\) throw/.test(ackLib), 'Got it reads back; zero rows is a failure')
+ok(/and\(\$\{ACK_COLUMN\.manager\}\.not\.is\.null,\$\{ACK_COLUMN\.worker\}\.is\.null\),and\(\$\{ACK_COLUMN\.manager\}\.is\.null,\$\{ACK_COLUMN\.worker\}\.not\.is\.null\)/.test(ackLib), 'the read also pulls fixed entries exactly one side has seen')
+ok(/if \(pre140\) open = await scope\(BASE_COLS\)/.test(ackLib), 'before 140 is on the database it falls back to open clocks only (today’s behaviour)')
+ok(!/ended_at|duration_minutes/.test(ackLib.slice(ackLib.indexOf('export async function ackRunaway'), ackLib.indexOf('export async function fixRunawayClock'))), 'Got it never writes a clock-out')
 
 console.log(`\n${fail ? 'FAIL' : 'PASS'} — ${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

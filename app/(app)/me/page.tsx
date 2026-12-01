@@ -38,7 +38,11 @@ import { supabase } from '@/lib/supabase'
 import { fmtActualHours } from '@/lib/actual-hours'
 import { ShopWorkButton, ShopWorkConfirm, ShopWorkRunning } from '@/components/me/shop-work'
 import { elapsedLabel } from '@/components/me/clockin-flow'
-import { isShopEntry } from '@/lib/shop-work'
+import { isShopEntry, jobLabel } from '@/lib/shop-work'
+import RunawayCard from '@/components/team/RunawayCard'
+import { loadRunawayRows } from '@/lib/runaway-ack'
+import { loadProjectNames } from '@/lib/team-data'
+import { runawayAlert, type RunawayRow } from '@/lib/team-reports'
 
 // The four tab bodies live in components/me/tabs.tsx — see the note there for
 // why they can't sit in this file. Tracked time renders through the shared
@@ -56,6 +60,9 @@ export default function MePage() {
   const [projects, setProjects] = useState<Array<{ id: string; name: string }>>([])
   const [ptoRequests, setPtoRequests] = useState<PtoRequest[]>([])
   const [ptoPolicy, setPtoPolicy] = useState<PtoPolicy | null>(null)
+  // Clocks I left running, and fixed ones I haven't pressed Got it on (140).
+  const [runaway, setRunaway] = useState<RunawayRow[]>([])
+  const [runawayNames, setRunawayNames] = useState<Record<string, string>>({})
   const [ready, setReady] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const activeIdRef = useRef<string | null>(null)
@@ -103,6 +110,14 @@ export default function MePage() {
     setRecent(rec)
     setJobs(sched)
     setPtoRequests(ptoReqs)
+    // Separate from the batch above so a failure here can't blank the page.
+    try {
+      const left = await loadRunawayRows(orgId, [userId])
+      setRunaway(left)
+      setRunawayNames(await loadProjectNames(left.map((e) => e.project_id)))
+    } catch {
+      setRunaway([])
+    }
   }, [orgId, userId, todayISO, weekStart, weekDays])
 
   useEffect(() => {
@@ -270,7 +285,27 @@ export default function MePage() {
         )}
       </div>
 
-      {shopRunning && (
+      {/* ⛔ A CLOCK I LEFT RUNNING — the same red card my manager sees (140).
+          It stays until BOTH of us have pressed Got it; setting the clock-out
+          here doesn't clear theirs. Shown on every tab, above everything. */}
+      {runaway.filter((e) => runawayAlert(e, now)).map((e) => (
+        <div key={e.id} className="mb-4 rounded-2xl border border-[#FCA5A5] bg-[#FEF2F2] p-4">
+          <div className="text-[15px] font-semibold text-[#991B1B] mb-1">
+            {e.ended_at ? 'Your clock-out was set' : 'You left a clock running'}
+          </div>
+          <RunawayCard
+            entry={e}
+            side="worker"
+            jobName={jobLabel(e.project_id, (id) => runawayNames[id] || projects.find((p) => p.id === id)?.name)}
+            workerName={me.name || ''}
+            editorId={userId ?? null}
+            onChanged={() => void refresh()}
+            nowMs={now}
+          />
+        </div>
+      ))}
+
+      {shopRunning && !runaway.some((e) => e.id === active!.id) && (
         <ShopWorkRunning timerLabel={elapsedLabel(active!.started_at, now)} busy={shopBusy} onStop={() => void stopShop()} />
       )}
       {shopConfirm && (

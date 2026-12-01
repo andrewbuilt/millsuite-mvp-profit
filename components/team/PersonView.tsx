@@ -25,7 +25,7 @@ import { errorText } from '@/lib/error-text'
 import type { TeamMember } from '@/lib/shop-rate-setup'
 import {
   addDays, availableHours, clampToToday, entryDay, entryHours, hoursByProject, isRunaway, keyOf, mondayOf,
-  topSlices, weeklyTrend, type DayOverride, type RangeEntry,
+  topSlices, weeklyTrend, type DayOverride, type RangeEntry, type RunawayRow,
 } from '@/lib/team-reports'
 import { loadEntries, loadOverrides, loadProjectNames } from '@/lib/team-data'
 import ReviewsAndNotes from './ReviewsAndNotes'
@@ -33,7 +33,8 @@ import HoursPie, { type PieSlice } from './HoursPie'
 import { MemberSettings } from './TeamSections'
 import { useTeamWorkspace } from './TeamWorkspace'
 import { useCallOut } from './TeamShell'
-import ClockOutFix, { type RunawayEntry } from './ClockOutFix'
+import RunawayCard from './RunawayCard'
+import { loadRunawayRows } from '@/lib/runaway-ack'
 
 type Tab = 'overview' | 'time' | 'off' | 'reviews' | 'settings'
 const TABS: Array<{ k: Tab; label: string }> = [
@@ -232,7 +233,7 @@ function TimeTab({ member }: { member: TeamMember }) {
   const today = keyOf(new Date())
   const [weekStart, setWeekStart] = useState(mondayOf(today))
   const [entries, setEntries] = useState<RangeEntry[]>([])
-  const [runaway, setRunaway] = useState<RunawayEntry[]>([])
+  const [runaway, setRunaway] = useState<RunawayRow[]>([])
   const [names, setNames] = useState<Record<string, string>>({})
   const [projects, setProjects] = useState<ProjectOpt[]>([])
   const [adding, setAdding] = useState(false)
@@ -245,13 +246,12 @@ function TimeTab({ member }: { member: TeamMember }) {
 
   const load = useCallback(async () => {
     if (!org?.id || !member.user_id) return
-    const [es, open] = await Promise.all([
+    const [es, left] = await Promise.all([
       loadEntries(org.id, weekStart, weekEnd, [member.user_id]),
-      // Any clock they left running, whatever week it started in.
-      supabase.from('time_entries').select('id, started_at, ended_at, project_id')
-        .eq('org_id', org.id).eq('user_id', member.user_id).is('ended_at', null),
+      // Any clock they left running, whatever week it started in — plus fixed
+      // ones that one side hasn't pressed Got it on yet (140).
+      loadRunawayRows(org.id, [member.user_id]),
     ])
-    const left = ((open.data || []) as Array<RunawayEntry & { ended_at: string | null }>).filter((e) => e.started_at && isRunaway(e))
     setEntries(es)
     setRunaway(left)
     setNames(await loadProjectNames([...es.map((e) => e.project_id), ...left.map((e) => e.project_id)]))
@@ -344,11 +344,15 @@ function TimeTab({ member }: { member: TeamMember }) {
       {err && <div className="px-5 py-2 text-[13px] text-[#B91C1C] bg-[#FEF2F2]">{err}</div>}
       {runaway.map((r) => (
         <div key={r.id} className="px-5 py-3.5 border-b border-[#FEE2E2] bg-[#FEF2F2]">
-          <div className="text-[14px] font-semibold text-[#991B1B]">Clock left running</div>
-          <div className="text-[13px] text-[#7F1D1D] mt-0.5 mb-2">
-            Clocked in {fmtDay(keyOf(new Date(r.started_at)))} at {fmtTime(r.started_at)} on {(r.project_id && names[r.project_id]) || SHOP_WORK_LABEL}. Not counted until you set when they left.
-          </div>
-          <ClockOutFix entry={r} editorId={user?.id ?? null} onDone={() => void load()} />
+          <div className="text-[14px] font-semibold text-[#991B1B] mb-0.5">{r.ended_at ? 'Clock left running · clock-out set' : 'Clock left running'}</div>
+          <RunawayCard
+            entry={r}
+            side="manager"
+            jobName={(r.project_id && names[r.project_id]) || SHOP_WORK_LABEL}
+            workerName={member.name || 'them'}
+            editorId={user?.id ?? null}
+            onChanged={() => void load()}
+          />
         </div>
       ))}
       {entries.length === 0 && <div className="px-5 py-6 text-[13px] text-[#71717A]">No time tracked this week.</div>}
