@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { getSeatStatus } from '@/lib/seats'
-import { conflictMessage, findLoginConflict, type LoginRow, type RosterRow } from '@/lib/login-dupes'
+import { conflictMessage, emailChangeConflict, findLoginConflict, normEmail, type LoginRow, type RosterRow } from '@/lib/login-dupes'
 
 /** This org's logins + roster, for the one-person-one-login checks. */
 async function loadLoginsAndRoster(orgId: string): Promise<{ logins: LoginRow[]; roster: RosterRow[] }> {
@@ -286,6 +286,99 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: updErr.message }, { status: 400 })
     }
     return NextResponse.json({ success: true })
+  }
+
+  // ── Change a login's email (STATE 2026-12-01) ──
+  //
+  // ⛔ TWO COPIES, ONE TRUTH. The address lives on the AUTH account (what the
+  // person types to sign in) and on the `users` row (what the app shows and
+  // what the duplicate guard reads). They move together or not at all: if the
+  // second write fails the first is put back, and if THAT fails the response
+  // says so in capitals rather than leaving a silent drift. The roster's own
+  // copy (orgs.team_members[].email) follows.
+  //
+  // Confirmed immediately — no verification mail is wired, so an unconfirmed
+  // change would simply lock the person out. A disabled login can be changed:
+  // the ban is a separate field and is left exactly as it was.
+  if (action === 'change_email') {
+    const userId = String(body.user_id || '')
+    const email = normEmail(String(body.email || ''))
+    if (!userId || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return NextResponse.json({ error: 'Enter a valid email address.' }, { status: 400 })
+    }
+    const target = await resolveOrgUser(userId, orgId)
+    if (!target?.auth_user_id) {
+      return NextResponse.json({ error: 'Login not found' }, { status: 404 })
+    }
+    // Changing the address someone signs in with is the same authority as
+    // resetting their password.
+    const denied = checkAuthorityOver(guard, target)
+    if (denied) return denied
+    const oldEmail = normEmail(target.email)
+    if (email === oldEmail) {
+      return NextResponse.json({ error: 'That is already their email.' }, { status: 400 })
+    }
+
+    // ⛔ ONE PERSON, ONE LOGIN — the same guard the create paths ask, BEFORE
+    // anything is written.
+    const { logins, roster } = await loadLoginsAndRoster(orgId)
+    const self = logins.find((l) => l.id === target.id)
+    const refusal = self ? emailChangeConflict(self, email, logins, roster) : null
+    if (refusal) {
+      return NextResponse.json({ error: 'login_exists', message: refusal }, { status: 409 })
+    }
+
+    const { error: authErr } = await supabaseAdmin.auth.admin.updateUserById(target.auth_user_id, {
+      email,
+      email_confirm: true,
+    })
+    if (authErr) {
+      const taken = /already|registered|exists/i.test(authErr.message || '')
+      return NextResponse.json(
+        {
+          error: taken ? 'login_exists' : authErr.message || 'Could not change the email',
+          message: taken
+            ? 'That email already has a MillSuite account (another shop, or an unfinished signup). Nothing was changed.'
+            : authErr.message || 'Could not change the email',
+        },
+        { status: taken ? 409 : 400 },
+      )
+    }
+
+    // `.select()` back and treat zero rows as failure (the standing rule).
+    const { data: updated, error: rowErr } = await supabaseAdmin
+      .from('users')
+      .update({ email })
+      .eq('id', target.id)
+      .eq('org_id', orgId)
+      .select('id')
+    if (rowErr || !updated?.length) {
+      const { error: revertErr } = oldEmail
+        ? await supabaseAdmin.auth.admin.updateUserById(target.auth_user_id, { email: oldEmail, email_confirm: true })
+        : { error: new Error('no previous email to restore') }
+      return NextResponse.json(
+        {
+          error: 'email_out_of_step',
+          message: revertErr
+            ? `HALF DONE — NEEDS FIXING BY HAND. They now SIGN IN as ${email}, but the app still lists ${oldEmail || 'the old email'}, and putting the sign-in back failed too. Tell Andrew before trying again.`
+            : `Could not save the new email, so the sign-in was put back to ${oldEmail}. Nothing changed — try again.`,
+        },
+        { status: 500 },
+      )
+    }
+
+    // The roster's copy. Only this person's row, only the email field; a
+    // failure here doesn't affect signing in, so it is reported, not fatal
+    // (the Team page writes the same value through its own merged save).
+    let rosterUpdated = false
+    if (roster.some((m) => m.user_id === target.id && normEmail(m.email) !== email)) {
+      const { error: rosterErr } = await supabaseAdmin
+        .from('orgs')
+        .update({ team_members: roster.map((m) => (m.user_id === target.id ? { ...m, email } : m)) })
+        .eq('id', orgId)
+      rosterUpdated = !rosterErr
+    }
+    return NextResponse.json({ success: true, user_id: target.id, email, previous_email: oldEmail || null, roster_updated: rosterUpdated })
   }
 
   // ── Disable / re-enable a login (Nov batch 2, team lifecycle) ──

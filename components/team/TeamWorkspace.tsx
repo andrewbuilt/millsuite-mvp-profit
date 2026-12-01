@@ -736,6 +736,27 @@ function useTeamWorkspaceState() {
     await callAdminUsers({ action: 'reset_password', user_id: member.user_id, password })
   }
 
+  /**
+   * Change the address a login signs in with (STATE 2026-12-01). The API moves
+   * the auth account and the users row together and refuses a taken address;
+   * this confirms first, then mirrors the new address onto the roster row.
+   * Returns false when the confirm was declined.
+   */
+  async function changeEmail(member: TeamMember, email: string): Promise<boolean> {
+    if (!member.user_id) return false
+    const who = member.name || 'This person'
+    const ok = await confirm({
+      title: `Change ${member.name ? `${member.name}'s` : 'this'} email?`,
+      message: `${who} will sign in as ${email} from now on. The old email stops working right away; the password stays the same.`,
+      confirmLabel: 'Change email',
+    })
+    if (!ok) return false
+    const json = await callAdminUsers({ action: 'change_email', user_id: member.user_id, email })
+    const next = team.map((m) => (m.id === member.id ? { ...m, email: json.email || email } : m))
+    await persistTeamNow(next)
+    return true
+  }
+
   async function removeLogin(member: TeamMember) {
     if (!member.user_id) return
     // ⛔ THIS DELETES THE ACCOUNT. The API's `unlink` action calls
@@ -875,6 +896,7 @@ function useTeamWorkspaceState() {
     linkLogin,
     listLogins,
     resetPassword,
+    changeEmail,
     removeLogin,
     setMemberRole,
   }

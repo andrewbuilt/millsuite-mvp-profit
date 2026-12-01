@@ -138,6 +138,37 @@ export function findLoginConflict(
   return null
 }
 
+/**
+ * CHANGE A LOGIN'S EMAIL (STATE 2026-12-01). The same guard as the create
+ * paths, asked a different question: would giving `target` this email collide
+ * with someone ELSE? The target's own login is taken out of the list first —
+ * otherwise the guard's first answer is always "this person already has a
+ * login", which is the point of a change, not a conflict.
+ *
+ * Only the EMAIL answers refuse. The guard's name-lookalike answers are about
+ * whether a person has two logins, which an email change neither causes nor
+ * cures (and their advice — "Link existing" — would be nonsense here).
+ * Returns the plain-language reason, or null when the change is clear.
+ */
+export function emailChangeConflict(
+  target: LoginRow,
+  newEmail: string,
+  logins: LoginRow[],
+  roster: RosterRow[],
+): string | null {
+  const email = normEmail(newEmail)
+  const others = logins.filter((l) => l.id !== target.id)
+  const member = roster.find((m) => m.user_id === target.id) || null
+  const forName = member?.name || target.name || 'This person'
+  const conflict = findLoginConflict({ email, name: forName, memberId: member?.id ?? null }, others, roster)
+  if (conflict?.kind === 'email_taken') return conflictMessage(conflict, forName)
+  // The roster's own copy: an address written on somebody else's row is that
+  // person's, login or not — taking it would aim their future login at this one.
+  const holder = roster.find((m) => m.id !== member?.id && m.user_id !== target.id && normEmail(m.email) === email)
+  if (holder) return `That email is on ${holder.name}'s roster entry. One person, one email — change it there first if it really belongs to ${forName}.`
+  return null
+}
+
 /** The roster row a /join should link to automatically: the one whose
  *  email matches and has no login yet. */
 export function rosterMatchForJoin(email: string, roster: RosterRow[]): RosterRow | null {

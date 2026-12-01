@@ -561,6 +561,7 @@ export function AccountControls({
   listLogins,
   takenUserIds,
   onReset,
+  onChangeEmail,
   onRemove,
   onSetRole,
 }: {
@@ -579,11 +580,14 @@ export function AccountControls({
   canAssignRoles: boolean
   onCreate: (email: string, password: string, role: 'admin' | 'member') => Promise<void>
   onReset: (password: string) => Promise<void>
+  /** Change the address this login signs in with (asks to confirm first).
+   *  Resolves false when the person backed out of the confirm. */
+  onChangeEmail: (email: string) => Promise<boolean>
   onRemove: () => Promise<void>
   onSetRole: (role: 'admin' | 'member') => Promise<void>
 }) {
   const linked = !!member.user_id
-  const [mode, setMode] = useState<null | 'create' | 'reset' | 'link'>(null)
+  const [mode, setMode] = useState<null | 'create' | 'reset' | 'link' | 'email'>(null)
   const [logins, setLogins] = useState<
     Array<{ id: string; name: string | null; email: string | null; role: string | null }>
   >([])
@@ -591,6 +595,10 @@ export function AccountControls({
   const [loadingLogins, setLoadingLogins] = useState(false)
   const [email, setEmail] = useState(member.email ?? '')
   const [password, setPassword] = useState('')
+  /** Change email: the login's CURRENT address (from the login list — the
+   *  roster's copy can be blank or stale) and what's being typed. */
+  const [currentEmail, setCurrentEmail] = useState('')
+  const [nextEmail, setNextEmail] = useState('')
   const [newRole, setNewRole] = useState<'admin' | 'member'>('member')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -620,6 +628,41 @@ export function AccountControls({
       .then(setLogins)
       .catch((e) => setErr(e instanceof Error ? e.message : 'Could not load logins.'))
       .finally(() => setLoadingLogins(false))
+  }
+
+  /** Open Change email with the login's real address prefilled. */
+  function openEmailChange() {
+    setMode('email')
+    setErr(null)
+    setCurrentEmail(member.email ?? '')
+    setNextEmail(member.email ?? '')
+    void listLogins()
+      .then((all) => {
+        const mine = all.find((l) => l.id === member.user_id)?.email
+        if (!mine) return
+        setCurrentEmail(mine)
+        // Don't stomp on typing that started before the list came back.
+        setNextEmail((typed) => (typed === (member.email ?? '') ? mine : typed))
+      })
+      .catch(() => {})
+  }
+
+  async function saveEmail() {
+    setBusy(true)
+    setErr(null)
+    try {
+      const changed = await onChangeEmail(nextEmail.trim().toLowerCase())
+      if (changed) {
+        setOkMsg('Email changed')
+        setMode(null)
+        setTimeout(() => setOkMsg(null), 2400)
+      }
+    } catch (e) {
+      // The API's refusal, word for word.
+      setErr(e instanceof Error ? e.message : 'Could not change the email')
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function submit() {
@@ -742,7 +785,7 @@ export function AccountControls({
               rare account chores and one of them is destructive, so they sit
               behind a toggle instead of competing with the fields you actually
               came to edit. */}
-          {linked && !isOwnerRow && mode !== 'reset' && (
+          {linked && !isOwnerRow && mode !== 'reset' && mode !== 'email' && (
             <>
               {!showAccountActions ? (
                 <button
@@ -761,6 +804,12 @@ export function AccountControls({
                     className="text-xs text-[#2563EB] hover:text-[#1D4ED8] font-medium"
                   >
                     Reset password
+                  </button>
+                  <button
+                    onClick={openEmailChange}
+                    className="text-xs text-[#2563EB] hover:text-[#1D4ED8] font-medium"
+                  >
+                    Change email
                   </button>
                   <button
                     onClick={onRemove}
@@ -885,7 +934,43 @@ export function AccountControls({
         </div>
       )}
 
-      {mode && mode !== 'link' && (
+      {mode === 'email' && (
+        <div data-change-email className="mt-2 flex flex-col gap-2">
+          <input
+            type="email"
+            autoFocus
+            value={nextEmail}
+            onChange={(e) => setNextEmail(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !busy) void saveEmail()
+            }}
+            placeholder="name@shop.com"
+            className="px-2 py-1.5 text-xs border border-[#E5E7EB] rounded-lg outline-none focus:border-[#2563EB]"
+          />
+          {err && <div className="text-[11px] text-[#DC2626]">{err}</div>}
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => void saveEmail()}
+              disabled={
+                busy ||
+                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail.trim()) ||
+                nextEmail.trim().toLowerCase() === currentEmail.trim().toLowerCase()
+              }
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[#2563EB] text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+            >
+              {busy ? 'Saving…' : 'Save email'}
+            </button>
+            <button onClick={reset} className="text-xs text-[#6B7280] hover:text-[#111]">
+              Cancel
+            </button>
+            <span className="text-[11px] text-[#9CA3AF]">
+              The email {member.name || 'they'} sign{member.name ? 's' : ''} in with. Their password stays the same.
+            </span>
+          </div>
+        </div>
+      )}
+
+      {mode && mode !== 'link' && mode !== 'email' && (
         <div className="mt-2 flex flex-col gap-2">
           {mode === 'create' && (
             <input

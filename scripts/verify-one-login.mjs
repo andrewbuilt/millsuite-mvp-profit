@@ -115,6 +115,40 @@ ok('mask: public page shows only the domain', L.maskEmail('evan.otero@builtthing
   ok('diag: a clean org reads clean', clean.length === 0, clean)
 }
 
+// ── change a login's email (STATE 2026-12-01) ──────────────────────────────
+{
+  const trent = logins.find((l) => l.id === 'u-trent')
+  const taken = L.emailChangeConflict(trent, 'Evan@BuiltThings.com', logins, roster)
+  ok('change_email: a taken email is REFUSED, naming who holds it', !!taken && /evan@builtthings\.com/.test(taken) && /Evan Otero/.test(taken), taken)
+  ok('change_email: a fresh email is clear', L.emailChangeConflict(trent, 'trent.t@builtthings.com', logins, roster) === null)
+  ok('change_email: the person already having a login is NOT a conflict (that is the point)', L.emailChangeConflict(trent, 'new@builtthings.com', logins, roster) === null)
+  const rosterHeld = L.emailChangeConflict(trent, 'austin@builtthings.com', logins, roster)
+  ok('change_email: an email on someone else\'s roster row is refused', !!rosterHeld && /Austin Loper/.test(rosterHeld), rosterHeld)
+  const withOrphanTwin = [...logins, login('u-tr2', 'Trent_t', 'tt@gmail.com', 'member')]
+  ok('change_email: a lookalike orphan login does not block an email change', L.emailChangeConflict(trent, 'trent2@builtthings.com', withOrphanTwin, roster) === null)
+  const unlinked = login('u-nick', 'Nicholas', 'nick@gmail.com', 'member')
+  ok('change_email: works for a login with no roster row', L.emailChangeConflict(unlinked, 'nicholas@builtthings.com', [...logins, unlinked], roster) === null)
+  ok('change_email: …and still refuses a taken one', !!L.emailChangeConflict(unlinked, 'kaylin@builtthings.com', [...logins, unlinked], roster))
+
+  const src = fs.readFileSync(new URL('../app/api/admin/users/route.ts', import.meta.url), 'utf8')
+  const block = src.slice(src.indexOf("action === 'change_email'"), src.indexOf("action === 'set_login_disabled'"))
+  const at = (needle) => block.indexOf(needle)
+  ok('change_email: the action exists', at("action === 'change_email'") === 0)
+  ok('change_email: same authority gate as reset_password', at('checkAuthorityOver(guard, target)') > 0)
+  ok('change_email: guard runs BEFORE the auth account is touched', at('emailChangeConflict(') > 0 && at('emailChangeConflict(') < at('updateUserById('))
+  ok('change_email: refuses with 409 + the message', /message: refusal \}, \{ status: 409/.test(block))
+  ok('change_email: confirms immediately (no verification mail)', /email,\s+email_confirm: true/.test(block))
+  ok('change_email: users.email written AFTER auth, read back, zero rows = failure', at(".from('users')") > at('updateUserById(') && /\.update\(\{ email \}\)[\s\S]{0,120}\.select\('id'\)/.test(block) && /!updated\?\.length/.test(block))
+  ok('change_email: a failed users write puts the sign-in back, and says so loudly if it cannot', /email: oldEmail, email_confirm: true/.test(block) && /HALF DONE/.test(block))
+  ok('change_email: the roster copy follows', /team_members: roster\.map\(\(m\) => \(m\.user_id === target\.id \? \{ \.\.\.m, email \}/.test(block))
+  ok('change_email: never touches the ban — a disabled login can be changed and stays disabled', !/ban_duration/.test(block) && !/banned/.test(block))
+  const ws = fs.readFileSync(new URL('../components/team/TeamWorkspace.tsx', import.meta.url), 'utf8')
+  const parts = fs.readFileSync(new URL('../components/team/team-parts.tsx', import.meta.url), 'utf8')
+  const sections = fs.readFileSync(new URL('../components/team/TeamSections.tsx', import.meta.url), 'utf8')
+  ok('change_email: Team page confirms, calls the action, mirrors the roster', /will sign in as \$\{email\} from now on/.test(ws) && /action: 'change_email', user_id: member\.user_id, email/.test(ws))
+  ok('change_email: Settings tab offers it and shows the refusal verbatim', /Change email/.test(parts) && /onChangeEmail=\{\(email\) => changeEmail\(member, email\)\}/.test(sections))
+}
+
 // ── C. static ──────────────────────────────────────────────────────────────
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')

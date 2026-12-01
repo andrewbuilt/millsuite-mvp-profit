@@ -212,7 +212,7 @@ export function MemberSettings({ member }: { member: TeamMember }) {
   const {
     org, user, departments, billable, excludedDepts, deptMinutes, deptName, roles, isOwner, team,
     patchMember, toggleDeptMember, deactivateMember, reactivateMember, deleteMember,
-    createLogin, linkLogin, listLogins, resetPassword, removeLogin, setMemberRole,
+    createLogin, linkLogin, listLogins, resetPassword, changeEmail, removeLogin, setMemberRole,
   } = useTeamWorkspace()
   const mix = memberMix(member, excludedDepts, deptMinutes)
   const splitShown = mix.shares.length > 1
@@ -400,6 +400,7 @@ export function MemberSettings({ member }: { member: TeamMember }) {
                     .filter((m) => m.id !== member.id && m.user_id)
                     .map((m) => m.user_id as string)}
                   onReset={(password) => resetPassword(member, password)}
+                  onChangeEmail={(email) => changeEmail(member, email)}
                   onRemove={() => removeLogin(member)}
                   onSetRole={(role) => setMemberRole(member, role)}
                 />
