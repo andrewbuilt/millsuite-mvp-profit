@@ -13,6 +13,7 @@
 //   Settings  — everything the old team card held (TeamSections.MemberSettings)
 // ============================================================================
 
+import { SHOP_WORK_LABEL } from '@/lib/shop-work'
 import Link from 'next/link'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -141,7 +142,7 @@ function Overview({ member }: { member: TeamMember }) {
   const mineCo = ptoRequests.filter((r) => r.team_member_id === member.id && r.kind === 'call_out' && r.start_date >= yearStart)
   const { top, otherHours } = topSlices(hoursByProject(entries), 7)
   const slices: PieSlice[] = [
-    ...top.map((r) => ({ key: r.projectId || 'shop', label: r.projectId ? names[r.projectId] || 'A project' : 'Shop time (no job)', hours: r.hours })),
+    ...top.map((r) => ({ key: r.projectId || 'shop', label: r.projectId ? names[r.projectId] || 'A project' : SHOP_WORK_LABEL, hours: r.hours })),
     ...(otherHours > 0.05 ? [{ key: 'other', label: 'Other jobs', hours: otherHours }] : []),
   ]
   const topKeys = new Set(top.map((r) => r.projectId || 'shop'))
@@ -291,8 +292,11 @@ function TimeTab({ member }: { member: TeamMember }) {
   async function saveEdit(e: RangeEntry) {
     setErr(null)
     const minutes = Math.round(parseFloat(edit.hours) * 60)
-    if (!(minutes > 0) || !edit.projectId) { setErr('Hours and a job are both needed.'); return }
-    const patch: Record<string, unknown> = { duration_minutes: minutes, project_id: edit.projectId, edited_by: user?.id ?? null, edited_at: new Date().toISOString() }
+    // A shop-work entry (no project, 140) can stay shop work: hours only. Giving it a job flips kind with it.
+    const staysShop = !e.project_id && !edit.projectId
+    if (!(minutes > 0) || (!edit.projectId && !staysShop)) { setErr('Hours and a job are both needed.'); return }
+    const patch: Record<string, unknown> = { duration_minutes: minutes, edited_by: user?.id ?? null, edited_at: new Date().toISOString() }
+    if (!staysShop) { patch.project_id = edit.projectId; if (!e.project_id) patch.kind = 'project' }
     if (e.started_at) patch.ended_at = new Date(new Date(e.started_at).getTime() + minutes * 60000).toISOString()
     let { data, error } = await supabase.from('time_entries').update(patch).eq('id', e.id).select('id')
     if (error && String((error as { code?: string }).code) === '42703') {
@@ -342,7 +346,7 @@ function TimeTab({ member }: { member: TeamMember }) {
         <div key={r.id} className="px-5 py-3.5 border-b border-[#FEE2E2] bg-[#FEF2F2]">
           <div className="text-[14px] font-semibold text-[#991B1B]">Clock left running</div>
           <div className="text-[13px] text-[#7F1D1D] mt-0.5 mb-2">
-            Clocked in {fmtDay(keyOf(new Date(r.started_at)))} at {fmtTime(r.started_at)} on {(r.project_id && names[r.project_id]) || 'shop time'}. Not counted until you set when they left.
+            Clocked in {fmtDay(keyOf(new Date(r.started_at)))} at {fmtTime(r.started_at)} on {(r.project_id && names[r.project_id]) || SHOP_WORK_LABEL}. Not counted until you set when they left.
           </div>
           <ClockOutFix entry={r} editorId={user?.id ?? null} onDone={() => void load()} />
         </div>
@@ -355,6 +359,7 @@ function TimeTab({ member }: { member: TeamMember }) {
           <input id={`eh-${e.id}`} type="number" min={0.25} step={0.25} value={edit.hours} onChange={(x) => setEdit({ ...edit, hours: x.target.value })} className={`${input} w-24 text-right`} />
           <label className="sr-only" htmlFor={`ep-${e.id}`}>Job</label>
           <select id={`ep-${e.id}`} value={edit.projectId} onChange={(x) => setEdit({ ...edit, projectId: x.target.value })} className={`${input} flex-1 min-w-[200px]`}>
+            {!e.project_id && <option value="">{SHOP_WORK_LABEL}</option>}
             {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <button onClick={() => void saveEdit(e)} className="h-9 px-3 rounded-lg bg-[#18181B] text-white text-[13px] font-semibold">Save</button>
@@ -365,7 +370,7 @@ function TimeTab({ member }: { member: TeamMember }) {
           <span className="text-[#52525B]">{fmtDay(entryDay(e))}</span>
           <span className="font-mono">{fmtTime(e.started_at)}{e.ended_at ? ` – ${fmtTime(e.ended_at)}` : isRunaway(e) ? ' – left running' : ' – now'}</span>
           <span className="truncate">
-            {(e.project_id && names[e.project_id]) || 'Shop time'}
+            {(e.project_id && names[e.project_id]) || SHOP_WORK_LABEL}
             {e.notes ? <span className="text-[#71717A]"> · {e.notes}</span> : null}
             {e.needs_review && <span className="ml-1.5 text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#854D0E]">their own edit · needs approval</span>}
           </span>

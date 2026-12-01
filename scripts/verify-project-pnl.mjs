@@ -75,5 +75,27 @@ ck('time modal names come from the roster, not users (the "…" bug)', /loadRost
 ck('stage actions live in the header (one stage-actions hook)', (page.match(/data-tour="stage-actions"/g) || []).length === 1)
 ck('the old HOURS section left the panel', !/<ProjectHoursSection/.test(page))
 
+// ── Shop work (migration 140) stays OUT of every project's P&L ──
+// A shop-work time entry has no project_id. The panel's tracked hours come
+// from loadProjectActuals(projectId), which reads `.eq('project_id', id)` —
+// a NULL can't match. Pinned both ways: the wiring, and the arithmetic.
+{
+  const actuals = read('lib/actual-hours.ts')
+  const fn = actuals.slice(actuals.indexOf('export async function loadProjectActuals'))
+  ck('loadProjectActuals reads time by project_id only', /\.from\('time_entries'\)\s*\.select\('department_id, duration_minutes'\)\s*\.eq\('project_id', projectId\)/.test(fn))
+  ck('the panel’s tracked hours are loadProjectActuals, nothing wider', /trackedHours: projectActualMinutes \/ 60/.test(page) && /loadProjectActuals\(/.test(page))
+  ck('projects.actual_total rolls up by project_id', /from\('time_entries'\)\.select\('duration_minutes'\)\.eq\('project_id', projectId\)/.test(read('lib/project-rollup.ts')))
+  // Murtagh again, with the same crew also logging 12h of shop work that week.
+  const entries = [
+    { project_id: 'murtagh', duration_minutes: 69 * 60 },
+    { project_id: null, kind: 'shop', duration_minutes: 12 * 60 },
+    { project_id: 'leonard', duration_minutes: 40 * 60 },
+  ]
+  const tracked = entries.filter((e) => e.project_id === 'murtagh').reduce((s, e) => s + e.duration_minutes, 0) / 60
+  const withShop = computeProjectPnl({ contract: 26227, estHours: 180, trackedHours: tracked, rate: 77.98, materialAllowance: 6200, materialSpent: 2450.5, received: 13113 })
+  ck('12h of shop work the same week: Murtagh still shows 69h tracked', withShop.laborHours.actual === 69)
+  ck('…and labor spent is still $5,380.62 (not $6,316.38)', near(withShop.labor.actual, 5380.62) && near(withShop.cashFlowToDate, m.cashFlowToDate))
+}
+
 console.log(bad === 0 ? '\nPASS' : `\nFAIL — ${bad}`)
 process.exit(bad === 0 ? 0 : 1)

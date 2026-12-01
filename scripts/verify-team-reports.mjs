@@ -49,6 +49,15 @@ const rows = hoursByProject([E(1, 'acme', 120), E(2, 'acme', 60), E(3, 'batia', 
 ok(rows[0].projectId === 'acme' && near(rows[0].hours, 3), 'Acme 3h, biggest first')
 ok(rows.some((r) => r.projectId === null && near(r.hours, 1.5)), 'time with no job is its own slice (shop time)')
 ok(rows.some((r) => r.projectId === 'kinser' && near(r.hours, 1)), 'a running timer counts up to now')
+// Shop work (140): a time entry with no project is the person's time all the same.
+ok(near(rows.reduce((s, r) => s + r.hours, 0), 3 + 0.5 + 1.5 + 1), 'the rows foot to every hour tracked — shop work included, nothing joined away')
+{
+  const reports = fs.readFileSync('components/team/TeamReports.tsx', 'utf8')
+  ok(/label: r\.projectId \? names\[r\.projectId\] \|\| 'A project' : SHOP_WORK_LABEL/.test(reports), 'time by job labels the no-project row "Shop work"')
+  ok(/key: r\.projectId \|\| 'shop'/.test(reports) && /\(e\.project_id \|\| 'shop'\) === picked/.test(reports), 'clicking the Shop work row drills into its clock-ins')
+  const data = fs.readFileSync('lib/team-data.ts', 'utf8')
+  ok(!/projects!inner|\.not\('project_id'/.test(data), 'the report read never inner-joins projects (a shop row can’t vanish from a person’s total)')
+}
 const t = topSlices(rows, 2)
 ok(t.top.length === 2 && near(t.otherHours, 1.5), 'the rest folds into "Other jobs"')
 

@@ -14,6 +14,7 @@
 // tabs keeps one roster, one autosave and one set of reads.
 // ============================================================================
 
+import { SHOP_WORK_LABEL } from '@/lib/shop-work'
 import { createContext, useContext } from 'react'
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import PlanGate from '@/components/plan-gate'
@@ -402,7 +403,7 @@ function useTeamWorkspaceState() {
       const next: Record<string, { project: string | null }> = {}
       for (const e of open) {
         const mid = memberByUser.get(e.user_id)
-        if (mid) next[mid] = { project: e.project_id ? names.get(e.project_id) || null : null }
+        if (mid) next[mid] = { project: e.project_id ? names.get(e.project_id) || null : SHOP_WORK_LABEL }
       }
       setClockedIn(next)
     }

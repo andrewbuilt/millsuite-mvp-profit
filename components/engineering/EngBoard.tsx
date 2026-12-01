@@ -21,6 +21,7 @@
 // start still work (the side panel's "I'll pick the days").
 // ============================================================================
 
+import { SHOP_WORK_LABEL } from '@/lib/shop-work'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { MONO, UI_FONT } from '@/lib/schedule-style'
@@ -452,7 +453,7 @@ export default function EngBoard({ api, meUserId = null }: { api: BoardApi; meUs
               const overDays = (selLane ? Object.keys(selLane.load) : []).filter((d) => d >= today && dayLoad(selEng, selLane, d).over).length
               const last = list.map((a) => stripByProject.get(a.project_id)?.end || '').sort().pop() || null
               const running = runningByMember.get(selEng.member.id) || null
-              const runningElsewhere = running && !assignmentByProject.has(running.project_id) ? projectById.get(running.project_id)?.name || 'other work' : null
+              const runningElsewhere = running && !assignmentByProject.has(running.project_id) ? (running.project_id ? projectById.get(running.project_id)?.name || 'other work' : SHOP_WORK_LABEL) : null
               return (
                 <>
                   {/* Summary */}
@@ -632,7 +633,7 @@ export default function EngBoard({ api, meUserId = null }: { api: BoardApi; meUs
                         <div>
                           <div style={{ fontSize: 17, fontWeight: 600 }}>{eng.member.name}</div>
                           <div style={{ fontSize: 13, color: running ? '#15803D' : MUTED, marginTop: 2 }}>
-                            {running ? `Timer on: ${projectById.get(running.project_id)?.name || 'other work'}` : outToday ? 'Out today' : 'No timer running'}
+                            {running ? `Timer on: ${(running.project_id ? projectById.get(running.project_id)?.name || 'other work' : SHOP_WORK_LABEL)}` : outToday ? 'Out today' : 'No timer running'}
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 20 }}>

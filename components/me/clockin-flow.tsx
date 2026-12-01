@@ -33,6 +33,7 @@ import { loadSubClockCards, type SubClockCard } from '@/lib/worker-clockin'
 import { LABOR_DEPTS, LABOR_DEPT_LABEL, type LaborDept } from '@/lib/rate-book-seed'
 import { fmtActualHours } from '@/lib/actual-hours'
 import type { TimeEntry } from '@/lib/worker-time'
+import { SHOP_WORK_LABEL, isShopEntry } from '@/lib/shop-work'
 
 // ── Formatting ──────────────────────────────────────────────────────────────
 
@@ -43,7 +44,7 @@ function fmtEstHours(hours: number): string {
   return `${Number.isInteger(h) ? h : h.toFixed(1)}h`
 }
 
-function elapsedLabel(startedAt: string | null, now: number): string {
+export function elapsedLabel(startedAt: string | null, now: number): string {
   const start = startedAt ? new Date(startedAt).getTime() : now
   const totalSec = Math.max(0, Math.floor((now - start) / 1000))
   const h = Math.floor(totalSec / 3600)
@@ -57,18 +58,26 @@ function elapsedLabel(startedAt: string | null, now: number): string {
 export function ProjectSelectScreen({
   projects,
   activeLabel,
+  shopRunning,
   onPick,
   onOpenTimer,
 }: {
   projects: Array<{ id: string; name: string }>
   /** "Project · Sub" for the running entry, or null when clocked out. */
   activeLabel: string | null
+  /** The running entry is Shop work (140). Its timer + Stop live at the top
+   *  of /me, so this screen only says what picking a project will do. */
+  shopRunning?: boolean
   onPick: (p: { id: string; name: string }) => void
   onOpenTimer: () => void
 }) {
   return (
     <div className="space-y-4">
-      {activeLabel ? (
+      {shopRunning ? (
+        <div className="rounded-2xl border border-[#E5E7EB] bg-[#F9FAFB] p-4 text-center text-sm text-[#6B7280]">
+          You&apos;re on {SHOP_WORK_LABEL}. Pick a project to switch.
+        </div>
+      ) : activeLabel ? (
         <button
           onClick={onOpenTimer}
           className="w-full rounded-2xl bg-[#111] text-white p-4 text-left flex items-center justify-between"
@@ -492,7 +501,10 @@ export function ClockInFlow({
     }
   }
 
-  const activeLabel = active
+  const shopRunning = !!active && isShopEntry(active)
+  const activeLabel = shopRunning
+    ? SHOP_WORK_LABEL
+    : active
     ? `${projName(active.project_id)}${
         active.subproject_id ? ` · ${subNames[active.subproject_id] || 'Subproject'}` : ''
       }`
@@ -522,9 +534,10 @@ export function ClockInFlow({
         <ProjectSelectScreen
           projects={projects}
           activeLabel={activeLabel}
+          shopRunning={shopRunning}
           onPick={setPicked}
           onOpenTimer={() => {
-            if (!active) return
+            if (!active || !active.project_id) return
             setTimer({
               projectId: active.project_id,
               projectName: projName(active.project_id),

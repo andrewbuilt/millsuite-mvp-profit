@@ -12,6 +12,7 @@
 // out of "On the clock now" and flagged at the top with a one-step clock-out.
 // ============================================================================
 
+import { SHOP_WORK_LABEL } from '@/lib/shop-work'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -185,7 +186,7 @@ export default function TeamToday() {
                   <div key={e.id} className="px-5 py-3.5 border-t border-[#F4F4F5] first:border-t-0">
                     <div className="flex items-baseline gap-2 flex-wrap">
                       {m ? <Link href={`/team/people/${m.id}?tab=time`} className="font-semibold hover:underline">{m.name}</Link> : <span className="font-semibold">Former team member</span>}
-                      <span className="text-[#52525B] text-[14px]">{(e.project_id && projectNames[e.project_id]) || 'Shop time'}</span>
+                      <span className="text-[#52525B] text-[14px]">{(e.project_id && projectNames[e.project_id]) || SHOP_WORK_LABEL}</span>
                     </div>
                     <div className="text-[13px] text-[#52525B] mt-0.5 mb-2">
                       Clocked in {fmtDay(localISO(started))} at {fmtTime(e.started_at)} · still running {days >= 1 ? `${days} ${days === 1 ? 'day' : 'days'}` : `${Math.floor((Date.now() - started.getTime()) / 3600000)}h`}
@@ -242,7 +243,7 @@ export default function TeamToday() {
             {onClock.map(({ m, e }) => (
               <div key={m.id} className="grid grid-cols-[minmax(0,1.2fr)_minmax(0,2fr)_90px] gap-3 px-5 py-3 border-t border-[#F4F4F5] first:border-t-0 items-center">
                 <Link href={`/team/people/${m.id}`} className="font-semibold truncate hover:underline">{m.name}</Link>
-                <span className="text-[#52525B] truncate">{(e.project_id && projectNames[e.project_id]) || 'Shop time'}</span>
+                <span className="text-[#52525B] truncate">{(e.project_id && projectNames[e.project_id]) || SHOP_WORK_LABEL}</span>
                 <span className="font-mono text-[13px] text-[#166534] text-right">since {fmtTime(e.started_at)}</span>
               </div>
             ))}

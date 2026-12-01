@@ -12,12 +12,16 @@
 
 import { supabase } from './supabase'
 import { loadShopRateSetup, type TeamMember } from './shop-rate-setup'
+import { clockInRow, needsMigration140, type TimeKind } from './shop-work'
 
 export interface TimeEntry {
   id: string
   org_id: string
   user_id: string
-  project_id: string
+  /** NULL on a shop-work entry (140) — see lib/shop-work. */
+  project_id: string | null
+  /** 140. Absent on a pre-140 database; every reader keys off project_id. */
+  kind?: TimeKind
   subproject_id: string | null
   department_id: string | null
   started_at: string | null
@@ -30,12 +34,15 @@ export interface TimeEntry {
   /** 127 — a worker's own edit a manager hasn't acknowledged yet. */
   needs_review?: boolean
   edit_before?: EntrySnapshot | null
+  /** 140 — runaway-clock "Got it" stamps, one per side. See lib/runaway-ack. */
+  runaway_ack_manager_at?: string | null
+  runaway_ack_worker_at?: string | null
 }
 
 /** The fields a self-edit can change — and what edit_before remembers. */
 export interface EntrySnapshot {
   duration_minutes: number
-  project_id: string
+  project_id: string | null
   subproject_id: string | null
   department_id: string | null
 }
@@ -155,35 +162,29 @@ export async function loadScheduledJobs(
   })
 }
 
-/** Clock in on a job. Closes any currently-running entry first (switch),
- *  then inserts a new running row (ended_at NULL). Returns the new entry. */
+/** Clock in on a job — or on Shop work (projectId null, migration 140).
+ *  Closes any currently-running entry first (switch), then inserts a new
+ *  running row (ended_at NULL). Returns the new entry.
+ *
+ *  ⛔ ONE PATH FOR BOTH. Shop work is this same function with no project, so
+ *  "switching closes the other timer" can't drift between the two. */
 export async function clockIn(args: {
   orgId: string
   userId: string
-  projectId: string
+  projectId: string | null
   subprojectId?: string | null
   departmentId?: string | null
   notes?: string | null
 }): Promise<TimeEntry> {
+  const row = clockInRow({ ...args, startedAt: new Date().toISOString() })
   const active = await loadActiveEntry(args.userId)
   if (active) await clockOut(active)
 
-  const { data, error } = await supabase
-    .from('time_entries')
-    .insert({
-      org_id: args.orgId,
-      user_id: args.userId,
-      project_id: args.projectId,
-      subproject_id: args.subprojectId ?? null,
-      department_id: args.departmentId ?? null,
-      started_at: new Date().toISOString(),
-      ended_at: null,
-      duration_minutes: 0,
-      notes: args.notes ?? null,
-    })
-    .select('*')
-    .single()
-  if (error) throw error
+  const { data, error } = await supabase.from('time_entries').insert(row).select('*').single()
+  if (error) {
+    if (!args.projectId && needsMigration140(error)) throw new Error('Shop work needs migration 140.')
+    throw error
+  }
   return data as TimeEntry
 }
 

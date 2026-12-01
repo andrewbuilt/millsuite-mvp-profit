@@ -16,6 +16,7 @@ import { loadArchivedProjectIds } from '@/lib/project-archive'
 import { useAuth } from '@/lib/auth-context'
 import { Play, Square, Trash2, Pencil, Check, X, Clock, BookOpen, Download, Search } from 'lucide-react'
 import { fmtActualHours } from '@/lib/actual-hours'
+import { SHOP_WORK_LABEL, isShopEntry } from '@/lib/shop-work'
 import {
   loadActiveEntry,
   clockIn,
@@ -50,7 +51,8 @@ interface TimeEntry {
    *  read another login's `users` row (users_select_self, 084), so a
    *  `users(name)` join comes back NULL for everyone but the viewer. */
   user_id: string | null
-  project_id: string
+  /** NULL = Shop work (140), clocked from the worker app. */
+  project_id: string | null
   subproject_id: string | null
   department_id: string | null
   duration_minutes: number
@@ -315,7 +317,7 @@ export default function TimePage() {
     return entries.filter((e) => {
       const member = e.user_id ? memberByUserId.get(e.user_id) : undefined
       const haystack = [
-        (e.project as any)?.name,
+        (e.project as any)?.name || (isShopEntry(e) ? SHOP_WORK_LABEL : ''),
         (e.subproject as any)?.name,
         (e.department as any)?.name,
         e.notes,
@@ -343,7 +345,7 @@ export default function TimePage() {
     activeIdRef.current = row?.id ?? null
     setActiveEntry(row)
     if (row && row.started_at) {
-      setTimerProjectId(row.project_id)
+      setTimerProjectId(row.project_id || '')
       setTimerSubprojectId(row.subproject_id || '')
       setTimerDepartmentId(row.department_id || '')
       setTimerNotes(row.notes || '')
@@ -565,7 +567,7 @@ export default function TimePage() {
     setEditingId(entry.id)
     setEditError(null)
     setEditHours((entry.duration_minutes / 60).toFixed(2))
-    setEditProjectId(entry.project_id)
+    setEditProjectId(entry.project_id || '')
     setEditSubprojectId(entry.subproject_id || '')
     setEditDepartmentId(entry.department_id || '')
     if (entry.project_id) fetchSubprojects(entry.project_id)
@@ -577,14 +579,24 @@ export default function TimePage() {
 
   async function handleEditSave(entry: TimeEntry) {
     const durationMinutes = Math.round(parseFloat(editHours) * 60)
-    if (isNaN(durationMinutes) || durationMinutes <= 0 || !editProjectId) return
+    // ⛔ A SHOP-WORK ENTRY (no project, 140) may keep no project: its hours
+    // are editable as-is. Giving it a project makes it ordinary job time, so
+    // `kind` flips with it — the two must never disagree (the database
+    // refuses kind='project' with no project).
+    const staysShop = isShopEntry(entry) && !editProjectId
+    if (isNaN(durationMinutes) || durationMinutes <= 0 || (!editProjectId && !staysShop)) return
     setEditError(null)
 
     const patch: Record<string, unknown> = {
       duration_minutes: durationMinutes,
-      project_id: editProjectId,
-      subproject_id: editSubprojectId || null,
-      department_id: editDepartmentId || null,
+      ...(staysShop
+        ? {}
+        : {
+            project_id: editProjectId,
+            subproject_id: editSubprojectId || null,
+            department_id: editDepartmentId || null,
+            ...(isShopEntry(entry) ? { kind: 'project' } : {}),
+          }),
       // Cheap honesty, not an audit trail (117): who last touched it, when.
       edited_by: user?.id ?? null,
       edited_at: new Date().toISOString(),
@@ -659,7 +671,11 @@ export default function TimePage() {
 
   const grouped = groupByDate(visibleEntries)
   const sortedDates = Object.keys(grouped).sort((a, b) => b.localeCompare(a))
-  const projectName = projects.find(p => p.id === timerProjectId)?.name
+  // A shop-work clock started on the phone shows here too (one open row).
+  const projectName =
+    timerActive && activeEntry && isShopEntry(activeEntry)
+      ? SHOP_WORK_LABEL
+      : projects.find(p => p.id === timerProjectId)?.name
   const timerSubs = subprojectsMap[timerProjectId] || []
 
   // ── Render ────────────────────────────────────────────────────────
@@ -765,7 +781,7 @@ export default function TimePage() {
                 <div key={entry.id} className="flex items-center justify-between py-2">
                   <div className="min-w-0 flex-1">
                     <div className="text-sm font-medium text-[#111] truncate">
-                      {(entry.project as any)?.name || 'Unknown'}
+                      {(entry.project as any)?.name || (isShopEntry(entry) ? SHOP_WORK_LABEL : 'Unknown')}
                     </div>
                     {entry.notes && (
                       <div className="text-xs text-[#9CA3AF] truncate">{entry.notes}</div>
@@ -831,7 +847,7 @@ export default function TimePage() {
                 return [
                   date.toISOString().slice(0, 10),
                   (e.user_id ? memberByUserId.get(e.user_id)?.name : '') || '',
-                  e.project?.name || '',
+                  e.project?.name || (e.project_id ? '' : SHOP_WORK_LABEL),
                   e.subproject?.name || '',
                   ((e.duration_minutes || 0) / 60).toFixed(2),
                   e.notes || '',
@@ -1114,7 +1130,7 @@ export default function TimePage() {
                           {/* Project / subproject / department */}
                           <div className="flex-1 min-w-0">
                             <div className="text-sm font-medium text-[#111] truncate">
-                              {(entry.project as any)?.name || 'Unknown Project'}
+                              {(entry.project as any)?.name || (isShopEntry(entry) ? SHOP_WORK_LABEL : 'Unknown Project')}
                               {(entry.subproject as any)?.name && (
                                 <span className="text-[#9CA3AF] font-normal"> / {(entry.subproject as any).name}</span>
                               )}
@@ -1202,6 +1218,7 @@ export default function TimePage() {
                                 }}
                                 className="px-2 py-1.5 text-sm border border-[#E5E7EB] rounded-lg bg-white"
                               >
+                                {isShopEntry(entry) && <option value="">{SHOP_WORK_LABEL}</option>}
                                 {pickableProjects(editProjectId).map((p) => (
                                   <option key={p.id} value={p.id}>{p.name}</option>
                                 ))}

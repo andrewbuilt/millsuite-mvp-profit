@@ -32,6 +32,7 @@ import {
   type PtoReason,
 } from '@/lib/pto'
 import { fmtActualHours } from '@/lib/actual-hours'
+import { isShopEntry, jobLabel } from '@/lib/shop-work'
 
 export type Tab = 'today' | 'week' | 'pto' | 'history'
 
@@ -61,7 +62,8 @@ export function TodayTab({
   onClockIn: (projectId: string, subprojectId: string | null, departmentId: string | null) => Promise<void>
   onClockOut: () => Promise<void>
 }) {
-  const projName = (id: string | null) => projects.find((p) => p.id === id)?.name || 'Job'
+  // A shop-work entry (no project, 140) reads "Shop work", never "Job".
+  const projName = (id: string | null) => jobLabel(id, (pid) => projects.find((p) => p.id === pid)?.name)
   const todayTotal = todayEntries.reduce((s, e) => s + (e.duration_minutes || 0), 0)
 
   return (
@@ -382,7 +384,7 @@ export function HistoryTab({
       cancelled = true
     }
   }, [orgId])
-  const projName = (id: string | null) => projects.find((p) => p.id === id)?.name || 'Other work'
+  const projName = (id: string | null) => jobLabel(id, (pid) => projects.find((p) => p.id === pid)?.name, 'Other work')
   const fmt = (iso: string | null) =>
     iso ? new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : ''
   return (
@@ -443,9 +445,14 @@ export function HistoryRow({
   // project, sub and dept are all editable; each save stamps edited_by and
   // needs_review, and the manager acknowledges it on /time. "Remove" zeroes
   // the entry for the manager to confirm rather than deleting it here.
+  //
+  // ⛔ A SHOP-WORK ENTRY (no project, 140) EDITS HOURS ONLY. It has no
+  // project, sub or dept to change, and turning shop time into job time is
+  // a manager's call, not a self-edit — so the three pickers don't render.
+  const shop = isShopEntry(entry)
   const [editing, setEditing] = useState(false)
   const [hours, setHours] = useState((entry.duration_minutes / 60).toFixed(2))
-  const [projectId, setProjectId] = useState(entry.project_id)
+  const [projectId, setProjectId] = useState(entry.project_id || '')
   const [subId, setSubId] = useState(entry.subproject_id || '')
   const [deptId, setDeptId] = useState(entry.department_id || '')
   const [subs, setSubs] = useState<Array<{ id: string; name: string }>>([])
@@ -470,7 +477,7 @@ export function HistoryRow({
 
   function open() {
     setHours((entry.duration_minutes / 60).toFixed(2))
-    setProjectId(entry.project_id)
+    setProjectId(entry.project_id || '')
     setSubId(entry.subproject_id || '')
     setDeptId(entry.department_id || '')
     setErr(null)
@@ -505,9 +512,11 @@ export function HistoryRow({
     }
     const change: Record<string, unknown> = {}
     if (mins !== entry.duration_minutes) change.duration_minutes = mins
-    if (projectId !== entry.project_id) change.project_id = projectId
-    if ((subId || null) !== (entry.subproject_id ?? null)) change.subproject_id = subId || null
-    if ((deptId || null) !== (entry.department_id ?? null)) change.department_id = deptId || null
+    if (!shop) {
+      if (projectId !== entry.project_id) change.project_id = projectId
+      if ((subId || null) !== (entry.subproject_id ?? null)) change.subproject_id = subId || null
+      if ((deptId || null) !== (entry.department_id ?? null)) change.department_id = deptId || null
+    }
     if (Object.keys(change).length === 0) {
       setEditing(false)
       return
@@ -561,37 +570,41 @@ export function HistoryRow({
             />
             <span className="text-[11px] text-[#9CA3AF]">hours</span>
           </div>
-          <select
-            value={projectId}
-            onChange={(e) => {
-              setProjectId(e.target.value)
-              setSubId('')
-            }}
-            className={sel}
-          >
-            {!projects.some((p) => p.id === projectId) && <option value={projectId}>{projectName}</option>}
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <select value={subId} onChange={(e) => setSubId(e.target.value)} className={sel}>
-            <option value="">Other work (no subproject)</option>
-            {subs.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-          <select value={deptId} onChange={(e) => setDeptId(e.target.value)} className={sel}>
-            <option value="">No department</option>
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>
-                {d.name}
-              </option>
-            ))}
-          </select>
+          {!shop && (
+            <>
+            <select
+              value={projectId}
+              onChange={(e) => {
+                setProjectId(e.target.value)
+                setSubId('')
+              }}
+              className={sel}
+            >
+              {!projects.some((p) => p.id === projectId) && <option value={projectId}>{projectName}</option>}
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <select value={subId} onChange={(e) => setSubId(e.target.value)} className={sel}>
+              <option value="">Other work (no subproject)</option>
+              {subs.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+            <select value={deptId} onChange={(e) => setDeptId(e.target.value)} className={sel}>
+              <option value="">No department</option>
+              {departments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+            </>
+          )}
           {err && <div className="text-[11.5px] text-[#B91C1C]">{err}</div>}
           <div className="flex items-center justify-between pt-1">
             <button

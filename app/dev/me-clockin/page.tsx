@@ -21,6 +21,7 @@ import {
   TimerSheet,
 } from '@/components/me/clockin-flow'
 import { BottomTabs } from '@/components/me/tabs'
+import { ShopWorkButton, ShopWorkConfirm, ShopWorkRunning } from '@/components/me/shop-work'
 import type { SubClockCard } from '@/lib/worker-clockin'
 
 const PROJECTS = [
@@ -69,6 +70,12 @@ export default function MeClockinFixture() {
 
   const [fixtureDept, setFixtureDept] = useState('assembly')
 
+  // Shop work (140): the header button → confirm → running clock, driven by
+  // a fake in-memory clock so the whole tap path can be clicked here.
+  const [shopRunning, setShopRunning] = useState(false)
+  const [shopConfirm, setShopConfirm] = useState(false)
+  const [projectRunning, setProjectRunning] = useState(true)
+
   return (
     <div className="max-w-md mx-auto px-4 pt-6 pb-24">
       <div className="mb-4 flex gap-2 text-xs">
@@ -85,10 +92,32 @@ export default function MeClockinFixture() {
         ))}
       </div>
 
+      {/* The real /me header row: greeting + Shop work button. */}
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <h1 className="text-xl font-semibold tracking-tight truncate">Hi Austin</h1>
+        {!shopRunning && <ShopWorkButton onClick={() => setShopConfirm(true)} />}
+      </div>
+      {shopRunning && <ShopWorkRunning timerLabel="00:12:48" busy={false} onStop={() => setShopRunning(false)} />}
+      {shopConfirm && (
+        <ShopWorkConfirm
+          switchFromLabel={projectRunning ? 'Hunt - Pajot Millwork · TV Wall' : null}
+          busy={false}
+          error={null}
+          onConfirm={() => {
+            setShopConfirm(false)
+            setShopRunning(true)
+            setProjectRunning(false)
+            setScreen(1)
+          }}
+          onCancel={() => setShopConfirm(false)}
+        />
+      )}
+
       {screen === 1 && (
         <ProjectSelectScreen
           projects={PROJECTS}
-          activeLabel="Hunt - Pajot Millwork · TV Wall"
+          activeLabel={shopRunning ? 'Shop work' : projectRunning ? 'Hunt - Pajot Millwork · TV Wall' : null}
+          shopRunning={shopRunning}
           onPick={() => setScreen(2)}
           onOpenTimer={() => setScreen('3-running')}
         />

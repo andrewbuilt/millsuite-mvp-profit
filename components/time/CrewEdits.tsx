@@ -15,6 +15,7 @@ import { UserPen } from 'lucide-react'
 import { supabase } from '@/lib/supabase'
 import { fmtActualHours } from '@/lib/actual-hours'
 import { acknowledgeCrewEdit, loadCrewEdits, type TimeEntry } from '@/lib/worker-time'
+import { jobLabel } from '@/lib/shop-work'
 
 export default function CrewEdits({
   orgId,
@@ -57,8 +58,9 @@ export default function CrewEdits({
 
   if (rows.length === 0) return null
 
-  const where = (projectId: string, subId: string | null) =>
-    `${projectNameById[projectId] || 'Job'}${subId ? ` › ${subNames[subId] || 'Subproject'}` : ''}`
+  // No project = Shop work (140).
+  const where = (projectId: string | null, subId: string | null) =>
+    `${jobLabel(projectId, (id) => projectNameById[id])}${subId ? ` › ${subNames[subId] || 'Subproject'}` : ''}`
   const dept = (id: string | null) => (id ? deptNameById[id] || 'Dept' : 'No dept')
 
   return (

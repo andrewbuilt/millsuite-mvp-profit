@@ -12,6 +12,7 @@
 // Math: lib/team-reports (pure). Reads: lib/team-data.
 // ============================================================================
 
+import { SHOP_WORK_LABEL } from '@/lib/shop-work'
 import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 import { isActiveMember } from '@/lib/team-lifecycle'
@@ -89,7 +90,7 @@ export default function TeamReports() {
   const byProject = hoursByProject(selEntries)
   const { top, otherHours } = topSlices(byProject, 7)
   const slices: PieSlice[] = [
-    ...top.map((r) => ({ key: r.projectId || 'shop', label: r.projectId ? names[r.projectId] || 'A project' : 'Shop time (no job)', hours: r.hours })),
+    ...top.map((r) => ({ key: r.projectId || 'shop', label: r.projectId ? names[r.projectId] || 'A project' : SHOP_WORK_LABEL, hours: r.hours })),
     ...(otherHours > 0.05 ? [{ key: 'other', label: 'Other jobs', hours: otherHours }] : []),
   ]
   const topKeys = new Set(top.map((r) => r.projectId || 'shop'))

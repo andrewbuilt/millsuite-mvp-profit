@@ -217,8 +217,8 @@ function CapacityContent() {
         .eq('org_id', org!.id)
         .gte('started_at', new Date(windowStart.getFullYear(), windowStart.getMonth(), 1).toISOString())
         .lt('started_at', trackEndLast.toISOString())
-      for (const r of (te || []) as Array<{ started_at: string | null; created_at: string; duration_minutes: number; department_id: string | null; project_id: string }>) {
-        if (practice.has(r.project_id)) continue
+      for (const r of (te || []) as Array<{ started_at: string | null; created_at: string; duration_minutes: number; department_id: string | null; project_id: string | null }>) {
+        if (r.project_id && practice.has(r.project_id)) continue
         const ym = ymOf(new Date(r.started_at || r.created_at))
         const bucket = (tracked[ym] ||= { total: 0, byDept: {} })
         const mins = Number(r.duration_minutes) || 0

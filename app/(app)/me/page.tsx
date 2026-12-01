@@ -36,6 +36,9 @@ import {
 } from '@/lib/pto'
 import { supabase } from '@/lib/supabase'
 import { fmtActualHours } from '@/lib/actual-hours'
+import { ShopWorkButton, ShopWorkConfirm, ShopWorkRunning } from '@/components/me/shop-work'
+import { elapsedLabel } from '@/components/me/clockin-flow'
+import { isShopEntry } from '@/lib/shop-work'
 
 // The four tab bodies live in components/me/tabs.tsx — see the note there for
 // why they can't sit in this file. Tracked time renders through the shared
@@ -184,6 +187,54 @@ export default function MePage() {
     await refresh()
   }
 
+  // ── Shop work (140) ──
+  // ⛔ NEVER AUTOMATIC. The button only opens the confirm; the clock-in
+  // happens on the confirm's own button. Same apiClockIn as a project (no
+  // project id), so a running project timer is closed first, as always.
+  const [shopConfirm, setShopConfirm] = useState(false)
+  const [shopBusy, setShopBusy] = useState(false)
+  const [shopError, setShopError] = useState<string | null>(null)
+  const [activeSubName, setActiveSubName] = useState<string | null>(null)
+  const shopRunning = !!active && isShopEntry(active)
+
+  // What the confirm says it will close ("Hunt · TV Wall").
+  const activeSubId = active?.subproject_id ?? null
+  useEffect(() => {
+    setActiveSubName(null)
+    if (!activeSubId) return
+    let cancelled = false
+    void supabase.from('subprojects').select('name').eq('id', activeSubId).maybeSingle().then(({ data }) => {
+      if (!cancelled && data?.name) setActiveSubName(data.name)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeSubId])
+
+  async function clockInShop() {
+    if (!orgId || !userId) return
+    setShopBusy(true)
+    setShopError(null)
+    try {
+      await apiClockIn({ orgId, userId, projectId: null })
+      setShopConfirm(false)
+    } catch (e) {
+      setShopError(e instanceof Error ? e.message : 'Could not clock in.')
+    } finally {
+      setShopBusy(false)
+      await refresh()
+    }
+  }
+
+  async function stopShop() {
+    setShopBusy(true)
+    try {
+      await clockOut()
+    } finally {
+      setShopBusy(false)
+    }
+  }
+
   if (loading || !ready) {
     return (
       <div className="max-w-md mx-auto px-6 py-16 text-center text-[#9CA3AF] text-sm">Loading…</div>
@@ -205,7 +256,36 @@ export default function MePage() {
 
   return (
     <div className="max-w-md mx-auto px-4 pt-6 pb-24">
-      <h1 className="text-xl font-semibold tracking-tight mb-3">Hi {firstName}</h1>
+      {/* Shop work sits in the header so it's one tap from every tab (140).
+          While it runs, the button gives way to the running clock below. */}
+      <div className="flex items-center justify-between gap-3 mb-3">
+        <h1 className="text-xl font-semibold tracking-tight truncate">Hi {firstName}</h1>
+        {!shopRunning && (
+          <ShopWorkButton
+            onClick={() => {
+              setShopError(null)
+              setShopConfirm(true)
+            }}
+          />
+        )}
+      </div>
+
+      {shopRunning && (
+        <ShopWorkRunning timerLabel={elapsedLabel(active!.started_at, now)} busy={shopBusy} onStop={() => void stopShop()} />
+      )}
+      {shopConfirm && (
+        <ShopWorkConfirm
+          switchFromLabel={
+            active && !shopRunning
+              ? `${projects.find((p) => p.id === active.project_id)?.name || 'Job'}${activeSubName ? ` · ${activeSubName}` : ''}`
+              : null
+          }
+          busy={shopBusy}
+          error={shopError}
+          onConfirm={() => void clockInShop()}
+          onCancel={() => setShopConfirm(false)}
+        />
+      )}
 
       {/* Someone @'d you in a project note (125). Nothing at zero. */}
       <div className="mb-3 empty:hidden">
