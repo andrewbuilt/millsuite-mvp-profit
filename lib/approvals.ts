@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { supabase } from './supabase'
+import { SEEDED_BALL } from './approval-ball'
 import { recordProjectEvent } from './project-events'
 import { PREFINISHED_FINISH_ID, type ComposerRateBook, type ComposerSlots } from './composer'
 import { guessItemKind, normalizeItemKind, safeHttpUrl, type ItemKind } from './approval-kind'
@@ -357,7 +358,7 @@ export async function createCustomSlot(
     is_custom: true,
     state: 'pending' as ApprovalState,
     last_state_change_at: now,
-    ball_in_court: 'shop' as BallInCourt,
+    ball_in_court: SEEDED_BALL as BallInCourt,
     item_kind: input.item_kind ? normalizeItemKind(input.item_kind) : guessItemKind(input),
     link_url: safeHttpUrl(input.link_url),
   }
@@ -809,7 +810,11 @@ export async function createApprovalItemsFromProposals(
     finish: p.finish,
     label: p.label,
     state: 'pending' as ApprovalState,
-    ball_in_court: (p.owner === 'client' ? 'client' : 'shop') as BallInCourt,
+    // ⛔ ALWAYS THE SHOP (lib/approval-ball). Not `p.owner`: that says whose
+    // decision it is, not whose move. Seeding 'client' told a brand-new job's
+    // client "Waiting on you" with nothing submitted. submitSample is the
+    // only thing that hands the ball to the client.
+    ball_in_court: SEEDED_BALL as BallInCourt,
     // 135 — same rule the migration's backfill ran, so a callout seeded after
     // it lands in the same group one seeded before it would have.
     item_kind: guessItemKind(p),

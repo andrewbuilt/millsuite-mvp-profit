@@ -392,5 +392,35 @@ const photoRoute = read('app/api/preapproval/photos/route.ts')
 ok((photoRoute.match(/resolveApiCaller\(req\)/g) || []).length === 3 && /\.eq\('org_id', orgId\)/.test(photoRoute) && /\.eq\('org_id', caller\.orgId\)/.test(photoRoute), 'the shop’s photo route is authenticated + org-checked on GET, POST and DELETE')
 ok(/process\.env\.NODE_ENV === 'production'\) notFound\(\)/.test(read('app/dev/preapproval-portal/page.tsx')), 'the dev fixture 404s in production')
 
+// ── A NEW CALLOUT STARTS WITH THE SHOP (bug fixed 2026-12-02) ───────────────
+console.log('PURE + STATIC — a new callout starts with the shop')
+const ball = await import('../lib/approval-ball.ts')
+ok(ball.SEEDED_BALL === 'shop', 'a new callout is seeded with the ball on the shop')
+const seeded = { state: 'pending', ball_in_court: ball.SEEDED_BALL }
+ok(view.itemPill(seeded, false) === 'shop', 'a freshly seeded finish reads "in our court", not "waiting on you"')
+ok(view.itemPill({ state: 'in_review', ball_in_court: 'client' }, false) === 'waiting', 'once the shop submits it, it reads "waiting on you"')
+ok(view.itemPill({ state: 'pending', ball_in_court: 'shop' }, false) === 'shop', 'a change request puts it back in our court')
+ok(view.itemPill({ state: 'approved', ball_in_court: null }, false) === 'approved', 'approved still reads approved')
+// Home Bar: three freshly seeded callouts, nothing submitted yet.
+const fresh = (id, label) => ({ id, subproject_id: 's1', label, material: null, finish: null, state: 'pending', ball_in_court: ball.SEEDED_BALL, last_state_change_at: '2026-12-01T10:00:00Z', item_kind: 'finish', link_url: null, created_at: '2026-12-01T10:00:00Z' })
+const homeBarRaw = { ...raw, subs: [{ id: 's1', name: 'Home Bar', sort_order: 1 }], items: [fresh('h1', 'Back panel material'), fresh('h2', 'Carcass material'), fresh('h3', 'Feature')], itemRevisions: [] }
+const hb0 = view.buildPortalView(homeBarRaw, NOW)
+const hbCallouts = (pv) => pv.status.waitingOnYou - hb0.status.waitingOnYou
+ok(hb0.status.inOurCourt >= 3, `Home Bar, nothing submitted: its 3 callouts sit in our court (${hb0.status.inOurCourt})`)
+const hb1 = view.buildPortalView({ ...homeBarRaw, items: homeBarRaw.items.map((i) => (i.id === 'h2' ? { ...i, state: 'in_review', ball_in_court: 'client' } : i)) }, NOW)
+ok(hbCallouts(hb1) === 1 && hb1.status.inOurCourt === hb0.status.inOurCourt - 1, 'submit one → exactly one moves to "waiting on you"')
+const hbOld = view.buildPortalView({ ...homeBarRaw, items: homeBarRaw.items.map((i) => ({ ...i, ball_in_court: 'client' })) }, NOW)
+ok(hbCallouts(hbOld) === 3, 'the old seed (ball on the client) is what read "3 waiting on you" — this check proves the test can see the bug')
+// The repair rule: only never-touched pending callouts move.
+ok(ball.ballRepairVerdict({ state: 'pending', ball_in_court: 'client', dismissed_at: null }, 0) === 'repair', 'repair · pending + client + no history → moves to the shop')
+ok(ball.ballRepairVerdict({ state: 'pending', ball_in_court: 'client', dismissed_at: null }, 1) === 'has_history', '⛔ repair · any history → left alone')
+ok(ball.ballRepairVerdict({ state: 'in_review', ball_in_court: 'client' }, 0) === 'ok' && ball.ballRepairVerdict({ state: 'in_review', ball_in_court: 'client' }, 2) === 'ok', '⛔ repair · in review (really submitted) → left alone')
+ok(ball.ballRepairVerdict({ state: 'approved', ball_in_court: null }, 3) === 'ok' && ball.ballRepairVerdict({ state: 'pending', ball_in_court: 'shop' }, 0) === 'ok', '⛔ repair · approved, or already with the shop → left alone')
+ok(ball.ballRepairVerdict({ state: 'pending', ball_in_court: 'client', dismissed_at: '2026-11-30T00:00:00Z' }, 0) === 'dismissed', '⛔ repair · a deleted callout → left alone')
+const repairSrc = stripTsComments(read('scripts/repair-seeded-ball.mjs'))
+ok(/const APPLY = process\.argv\.includes\('--apply'\)/.test(repairSrc) && /if \(!APPLY\) \{[\s\S]*?process\.exit\(0\)/.test(repairSrc) && repairSrc.indexOf('process.exit(0)') < repairSrc.indexOf('.update('), 'repair script · dry run by default: it exits before the only write')
+ok(/\.update\(\{ ball_in_court: SEEDED_BALL, updated_at: now \}\)[\s\S]{0,120}\.eq\('state', 'pending'\)\s*\.eq\('ball_in_court', 'client'\)\s*\.select\('id'\)/.test(repairSrc), 'repair script · writes the ball only, re-checks pending + client on the write, selects back')
+ok((repairSrc.match(/\.update\(/g) || []).length === 1 && !/\.delete\(|\.insert\(|\.upsert\(/.test(repairSrc) && /ballRepairVerdict\(it, revCount\.get\(it\.id\) \|\| 0\)/.test(repairSrc), 'repair script · one write, no deletes/inserts, the pile comes from the shared rule')
+
 console.log(failures === 0 ? `\nPASS — ${checks} checks.` : `\nFAIL — ${failures} of ${checks} checks failed.`)
 process.exit(failures === 0 ? 0 : 1)
