@@ -38,6 +38,7 @@ export const RESERVED_SLUGS = new Set([
   'estimates',
   'guides',
   'invoices',
+  'pipeline', // 2026-12-02 — /pipeline
   'me',
   // ⛔ ADDED 2026-09-12, AND THEY WERE ALL MISSING. `payments`, `pm` and
   // `tasks` are the three routes built in the last few days and none of them

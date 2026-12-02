@@ -67,7 +67,10 @@ const NAV: GroupSpec[] = [
     feature: 'projects',
     tour: 'nav-projects',
     children: [
-      { href: '/schedule', label: 'Schedule', feature: 'schedule' },
+      // 2026-12-02: one order + a route per job; the place priority is decided.
+      { href: '/pipeline', label: 'Pipeline', feature: 'schedule' },
+      // /schedule is hidden from the nav (Andrew, 12-02: nobody uses it). The
+      // page still exists and old links to it still work.
       // The engineering bottleneck's own queue (batch-2 D) — same plan gate
       // as /schedule, which it reads alongside.
       { href: '/engineering', label: 'Engineering', feature: 'schedule' },

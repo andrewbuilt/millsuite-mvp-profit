@@ -99,6 +99,9 @@ export interface BoardData {
    *  null = the table isn't there yet (pre-137): the board keeps the order in
    *  that browser only. Optional so an older fixture still mounts. */
   poolOrder?: string[] | null
+  /** Every department's estimated hours per project (the same rollup the eng
+   *  figure comes from) — /pipeline reads the shop + install numbers. */
+  laborByProject?: Record<string, { total: number; byDept: Record<string, number> }>
 }
 
 /** Same name heuristic lib/project-hours maps the 'eng' labor key with. */
@@ -257,7 +260,7 @@ export async function loadEngBoard(orgId: string, windowStart: string, horizonEn
     ? null
     : ((poolRes.data || []) as Array<{ project_id: string }>).map((r) => r.project_id)
 
-  return { engDeptIds, engineers, projects, assignments, entries, outByMember, offByMember, subsByProject, planError, poolOrder }
+  return { engDeptIds, engineers, projects, assignments, entries, outByMember, offByMember, subsByProject, planError, poolOrder, laborByProject: hours }
 }
 
 /** Local-day key of an entry (started_at, else created_at). */
