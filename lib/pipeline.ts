@@ -15,7 +15,7 @@
 import { supabase } from './supabase'
 import { loadEngBoard, isEngDeptName } from './eng-board'
 import { stripBudget, dateKey, shiftWorkdays } from './eng-board-math'
-import { loadShopRateSetup, memberDailyHours } from './shop-rate-setup'
+import { loadShopRateSetup, loadTrackedDeptMinutes, memberDailyHours, memberMix } from './shop-rate-setup'
 import { asRoute, learnPace, type PipeEngineer, type PipeJob, type Route } from './pipeline-math'
 
 export interface PipelineData {
@@ -23,6 +23,9 @@ export interface PipelineData {
   /** Current order (ranked, then unranked by due date). */
   ranks: Record<string, number | null>
   engineers: PipeEngineer[]
+  /** The shop's engineering pace from finished jobs, and how many it's from. */
+  pace: number
+  paceJobs: number
   crew: number
   shopDailyHours: number
   snaps: Array<{ snap_date: string; ready_days: number; backlog_weeks: number }>
@@ -54,9 +57,11 @@ export async function loadPipeline(orgId: string): Promise<PipelineData> {
 
   // 142 columns, with a fallback to 141 (due date only) and to nothing.
   let setupError: string | null = null
-  let extra: Array<{ id: string; due_date?: string | null; route?: number | null; pipeline_rank?: number | null }> = []
+  let extra: Array<{ id: string; due_date?: string | null; route?: number | null; pipeline_rank?: number | null; pipeline_crew?: number | null }> = []
   if (ids.length) {
-    const full = await supabase.from('projects').select('id, due_date, route, pipeline_rank').in('id', ids)
+    const withCrew = await supabase.from('projects').select('id, due_date, route, pipeline_rank, pipeline_crew').in('id', ids)
+    const full = withCrew.error ? await supabase.from('projects').select('id, due_date, route, pipeline_rank').in('id', ids) : withCrew
+    if (withCrew.error && !full.error) setupError = 'People on one job (per job) needs migration 143 on the database.'
     if (!full.error) extra = (full.data || []) as typeof extra
     else {
       setupError = 'Routes and the priority order need migration 142 on the database.'
@@ -114,36 +119,46 @@ export async function loadPipeline(orgId: string): Promise<PipelineData> {
       shopHours: (labor.cnc || 0) + (labor.assembly || 0) + (labor.finish || 0),
       shopTracked: shopTracked[p.id] || 0,
       installHours: labor.install || 0,
-      engineerId: a.done ? null : a.open?.member_id ?? null,
       // Done on the board — or there was never any engineering to do.
       engDone: !!a.done || (!a.open && engBudget <= 0),
+      crew: x?.pipeline_crew != null ? Number(x.pipeline_crew) : null,
     }
     ranks[p.id] = x?.pipeline_rank != null ? Number(x.pipeline_rank) : null
   }
 
-  // Engineers + their pace from jobs they finished.
+  // The shop's pace: tracked ÷ planned on every job engineering finished.
   const trackedById = new Map(board.projects.map((p) => [p.id, p.trackedMinutes / 60]))
   const estById = new Map(board.projects.map((p) => [p.id, p.estHours]))
-  const engineers: PipeEngineer[] = board.engineers.map((e) => {
-    const samples = board.assignments.filter((a) => a.member_id === e.member.id && a.done_at && trackedById.has(a.project_id))
-      .map((a) => ({ planned: stripBudget(estById.get(a.project_id) || 0, a.board_hours), tracked: trackedById.get(a.project_id) || 0 }))
-    const { pace, jobs: n } = learnPace(samples)
-    return { id: e.member.id, name: e.member.name, dailyHours: e.dailyHours, pace, paceJobs: n, outByDay: board.outByMember[e.member.id] || {} }
-  })
+  const { pace, jobs: paceJobs } = learnPace(board.assignments.filter((a) => a.done_at && trackedById.has(a.project_id))
+    .map((a) => ({ planned: stripBudget(estById.get(a.project_id) || 0, a.board_hours), tracked: trackedById.get(a.project_id) || 0 })))
 
-  // Shop capacity: active billable people in a shop dept (not engineering, not install-only).
-  const engMemberIds = new Set(board.engineers.map((e) => e.member.id))
+  // Each person's day split across departments the way capacity splits it
+  // (pinned / learned from 4 weeks of tracked time / even), so Trent's CNC
+  // hours aren't counted as engineering and vice versa.
   const setup = await loadShopRateSetup(orgId)
-  const shopDailyHours = (setup.team || [])
-    .filter((m) => m.active !== false && m.billable !== false && !engMemberIds.has(m.id))
-    .filter((m) => (m.dept_assignments || []).some((d) => shopSet.has(d) && !engSet.has(d)))
-    .reduce((s, m) => s + memberDailyHours(m), 0)
+  const team = (setup.team || []).filter((m) => m.active !== false)
+  const tracked = await loadTrackedDeptMinutes(orgId, team).catch(() => ({}))
+  const engineers: PipeEngineer[] = []
+  let shopDailyHours = 0
+  for (const m of team) {
+    const day = memberDailyHours(m)
+    if (day <= 0) continue
+    const shares = memberMix(m, undefined, tracked).shares
+    const engShare = shares.filter(([d]) => engSet.has(d)).reduce((a, [, f]) => a + f, 0)
+    const shopShare = shares.filter(([d]) => shopSet.has(d)).reduce((a, [, f]) => a + f, 0)
+    if (engShare > 0) {
+      engineers.push({ id: m.id, name: m.name, dailyHours: day * engShare, fullDay: day, outByDay: board.outByMember[m.id] || {} })
+    }
+    if (m.billable !== false) shopDailyHours += day * shopShare
+  }
 
   const crewRaw = orgRes.error ? null : (orgRes.data as { pipeline_crew?: number | null } | null)?.pipeline_crew
   return {
     jobs,
     ranks,
     engineers,
+    pace,
+    paceJobs,
     crew: Math.max(1, Number(crewRaw) || 2),
     shopDailyHours,
     snaps: snapsRes.error ? [] : ((snapsRes.data || []) as PipelineData['snaps']).map((s) => ({ ...s, ready_days: Number(s.ready_days), backlog_weeks: Number(s.backlog_weeks) })),
@@ -155,7 +170,7 @@ export async function loadPipeline(orgId: string): Promise<PipelineData> {
 async function mustUpdate(table: 'projects' | 'orgs', id: string, patch: Record<string, unknown>, what: string) {
   const { data, error } = await supabase.from(table).update(patch).eq('id', id).select('id')
   if (error) {
-    if (String((error as { code?: string }).code) === '42703') throw new Error(`Saving the ${what} needs migration ${what === 'due date' ? '141' : '142'} on the database.`)
+    if (String((error as { code?: string }).code) === '42703') throw new Error(`Saving the ${what} needs migration ${what === 'due date' ? '141' : what === 'crew size' && table === 'projects' ? '143' : '142'} on the database.`)
     throw error
   }
   if (!data?.length) throw new Error(`The database didn’t save the ${what}.`)
@@ -163,6 +178,7 @@ async function mustUpdate(table: 'projects' | 'orgs', id: string, patch: Record<
 
 export const setRoute = (projectId: string, route: Route) => mustUpdate('projects', projectId, { route }, 'route')
 export const setDueDate = (projectId: string, due: string | null) => mustUpdate('projects', projectId, { due_date: due }, 'due date')
+export const setJobCrew = (projectId: string, crew: number | null) => mustUpdate('projects', projectId, { pipeline_crew: crew == null ? null : Math.max(1, Math.min(20, Math.round(crew))) }, 'crew size')
 export const setCrew = (orgId: string, crew: number) => mustUpdate('orgs', orgId, { pipeline_crew: Math.max(1, Math.min(20, Math.round(crew))) }, 'crew size')
 
 /** Save the whole order as ranks 10, 20, 30… (a drag on a short list). */

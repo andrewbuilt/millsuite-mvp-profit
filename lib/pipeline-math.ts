@@ -6,12 +6,18 @@
 //                 engineering hours for shop hours (ROUTE_MULT, off the job's
 //                 full-engineering numbers). Guesses until tracked time says
 //                 otherwise — Andrew's canvas, 12-02.
-//   · queue       each engineer works their route 1/2 jobs in Pipeline order,
-//                 at their daily hours (less PTO/holidays) × their pace.
+//   · queue       ONE shared engineering line (Andrew 12-02: no assignments —
+//                 anyone can work any job): route 1/2 jobs in Pipeline order,
+//                 at the whole team's engineering hours a day (less PTO and
+//                 holidays), × the shop's pace.
+//   · phases      In production (shop time tracked) · Ready to build
+//                 (engineering done / route 3, shop not started) · In
+//                 engineering.
 //   · work back   due date = INSTALL DONE (141). Install days, then shop days
 //                 (hours ÷ crew × 8h) before it; the workday before the shop
 //                 starts is "engineering needed by".
-//   · buffer      shop-days of work that's ready to build now.
+//   · buffer      shop-days of work that's ready to build now; separately,
+//                 shop-days left on what's being built.
 // Everything here is arithmetic on what the loader hands it; nothing writes.
 // ============================================================================
 
@@ -53,47 +59,56 @@ export interface PipeJob {
   route: Route
   /** Full-engineering hours: board hours when set, else the estimate. */
   engBudget: number
-  /** Engineering hours already tracked on the job. */
+  /** Engineering hours already tracked on the job (anyone). */
   engTracked: number
   /** Estimated CNC + assembly + finish hours (route 1 numbers). */
   shopHours: number
   /** Shop hours already tracked (CNC + assembly + finish depts). */
   shopTracked: number
   installHours: number
-  /** Roster id of the engineer the board has it assigned to; null = nobody. */
-  engineerId: string | null
   /** The board's "Engineering done". */
   engDone: boolean
+  /** People on this job (143). Null = the shop's number. */
+  crew: number | null
 }
 
+/** One engineer's share of the shared engineering pool. */
 export interface PipeEngineer {
   id: string
   name: string
+  /** Hours a day that go to engineering (their day × their eng share). */
   dailyHours: number
-  /** Real pace: tracked ÷ planned on finished jobs. 1 = on estimate. */
-  pace: number
-  paceJobs: number
-  /** date → hours out (PTO / holidays). */
+  /** date → hours out (PTO / holidays), in whole-day hours. */
   outByDay: Record<string, number>
+  /** Their full day, so a part-day PTO scales to their eng share. */
+  fullDay: number
 }
 
-export type StatusKind = 'ready' | 'late' | 'tight' | 'ok' | 'no_engineer' | 'no_due'
+/** Where a job is: being built, ready to build, or still in engineering. */
+export type Phase = 'production' | 'ready' | 'engineering'
+export type StatusKind = 'ready' | 'late' | 'tight' | 'ok' | 'no_due'
 
 export interface JobPlan {
   id: string
   route: Route
-  ready: boolean
-  /** Engineering hours still to do on this route, at the engineer's pace. */
+  phase: Phase
+  /** Engineering hours still to do on this route, at the shop's pace. */
   engLeft: number
-  engineerId: string | null
-  /** The day engineering finishes on the queue (null when ready / nobody). */
+  /** The day engineering finishes on the shared queue (engineering phase). */
   engDone: string | null
+  /** Shop hours this route plans; shop hours still to do. */
   shopHours: number
+  shopLeft: number
+  crew: number
   installDays: number
   shopDays: number
-  /** First shop day / last day engineering can finish (null without a due date). */
+  /** First shop day the due date needs / the day install starts. */
   shopStart: string | null
+  installStart: string | null
+  /** Last day engineering can finish (null without a due date). */
   engNeededBy: string | null
+  /** In production: the day the shop should finish at this crew. */
+  shopDone: string | null
   /** Workdays early (+) or late (−). Null when it can't be worked out. */
   margin: number | null
   status: StatusKind
@@ -101,11 +116,13 @@ export interface JobPlan {
 
 export interface PipelinePlan {
   jobs: Record<string, JobPlan>
-  /** Hours (at pace) queued per engineer, in the plan's order. */
-  queuedByEngineer: Record<string, number>
+  /** Engineering hours (at pace) in line, all engineers together. */
+  queuedHours: number
   backlogWeeks: number
   readyShopHours: number
   readyDays: number
+  productionShopHours: number
+  productionDays: number
   late: string[]
   tight: string[]
 }
@@ -123,9 +140,15 @@ export function routeShopHours(job: Pick<PipeJob, 'shopHours'>, r: Route): numbe
   return Math.round(job.shopHours * ROUTE_MULT[r].shop)
 }
 
-/** Ready to build: engineering marked done, or a route with no engineering. */
+/** Engineering is behind it: marked done on the board, or a route with none. */
 export function isReady(job: Pick<PipeJob, 'engDone'>, r: Route): boolean {
   return job.engDone || r === 3
+}
+
+/** Production once anyone has tracked shop time on it; else ready or not. */
+export function phaseOf(job: Pick<PipeJob, 'engDone' | 'shopTracked'>, r: Route): Phase {
+  if (job.shopTracked > 0) return 'production'
+  return isReady(job, r) ? 'ready' : 'engineering'
 }
 
 /** Signed workdays from a to b (b later = positive). */
@@ -147,6 +170,10 @@ export function workdaysBetween(a: string, b: string): number {
 export function onOrBeforeWorkday(k: string): string {
   return isWorkday(k) ? k : shiftWorkdays(k, -1)
 }
+/** First workday on or after k. */
+export function onOrAfterWorkday(k: string): string {
+  return isWorkday(k) ? k : shiftWorkdays(k, 1)
+}
 
 /** Work back from install done. */
 export function workBack(due: string, shopHours: number, installHours: number, crew: number) {
@@ -160,15 +187,25 @@ export function workBack(due: string, shopHours: number, installHours: number, c
   return { installDays, shopDays, installStart, shopStart, engNeededBy }
 }
 
-/** The day `hours` of work finishes for an engineer starting `today`, after
- *  `before` hours already queued. Weekends, PTO and holidays don't count. */
-export function finishDay(eng: Pick<PipeEngineer, 'dailyHours' | 'outByDay'>, today: string, before: number, hours: number): string {
+/** Engineering hours the whole team has on a day: Σ (eng day − time out). */
+export function poolCapacity(engineers: PipeEngineer[], day: string): number {
+  let cap = 0
+  for (const e of engineers) {
+    const out = e.outByDay[day] || 0
+    const share = e.fullDay > 0 ? e.dailyHours / e.fullDay : 1
+    cap += Math.max(0, e.dailyHours - out * share)
+  }
+  return cap
+}
+
+/** The day `hours` of work finishes for the whole engineering team, starting
+ *  `today`, after `before` hours already in line. */
+export function poolFinishDay(engineers: PipeEngineer[], today: string, before: number, hours: number): string {
   let need = before + hours
-  let day = onOrBeforeWorkday(today) === today ? today : shiftWorkdays(today, 1)
+  let day = onOrAfterWorkday(today)
   if (need <= 0) return day
   for (let guard = 0; guard < 2000; guard++) {
-    const cap = Math.max(0, eng.dailyHours - (eng.outByDay[day] || 0))
-    need -= cap
+    need -= poolCapacity(engineers, day)
     if (need <= 1e-9) return day
     day = shiftWorkdays(day, 1)
   }
@@ -185,92 +222,100 @@ export function learnPace(samples: Array<{ planned: number; tracked: number }>):
   return { pace: round1(Math.min(PACE_CLAMP[1], Math.max(PACE_CLAMP[0], raw))), jobs: usable.length }
 }
 
+function statusFrom(margin: number | null): StatusKind {
+  if (margin == null) return 'no_due'
+  return margin < 0 ? 'late' : margin <= TIGHT_DAYS ? 'tight' : 'ok'
+}
+
 export function plan(args: {
   order: string[]
   jobs: Record<string, PipeJob>
   routes?: Record<string, Route>
   dues?: Record<string, string | null>
+  crews?: Record<string, number | null>
   engineers: PipeEngineer[]
+  /** The shop's engineering pace (tracked ÷ planned on finished jobs). */
+  pace: number
   crew: number
   shopDailyHours: number
   today: string
 }): PipelinePlan {
-  const { order, jobs, engineers, crew, today } = args
-  const engById = new Map(engineers.map((e) => [e.id, e]))
-  const queued: Record<string, number> = Object.fromEntries(engineers.map((e) => [e.id, 0]))
+  const { order, jobs, engineers, today } = args
   const out: Record<string, JobPlan> = {}
+  let queued = 0
   let readyShopHours = 0
+  let productionShopHours = 0
 
   for (const id of order) {
     const j = jobs[id]
     if (!j) continue
     const r = args.routes?.[id] ?? j.route
     const due = args.dues && id in args.dues ? args.dues[id] : j.due
-    const ready = isReady(j, r)
+    const jobCrew = args.crews && id in args.crews ? args.crews[id] : j.crew
+    const crew = Math.max(1, jobCrew || args.crew)
+    const phase = phaseOf(j, r)
     const shopHours = routeShopHours(j, r)
+    const shopLeft = Math.max(0, Math.round(shopHours - j.shopTracked))
     const wb = due ? workBack(due, shopHours, j.installHours, crew) : null
-    const eng = j.engineerId ? engById.get(j.engineerId) : undefined
 
     let engLeft = 0
     let engDone: string | null = null
+    let shopDone: string | null = null
     let margin: number | null = null
     let status: StatusKind
 
-    if (ready) {
-      readyShopHours += Math.max(0, shopHours - j.shopTracked)
-      margin = wb ? workdaysBetween(today, wb.shopStart) : null
-      status = 'ready'
-    } else if (!eng) {
-      engLeft = routeEngHours(j, r)
-      status = 'no_engineer'
+    if (phase === 'production') {
+      productionShopHours += shopLeft
+      const daysLeft = Math.ceil(shopLeft / (crew * DAY_HOURS))
+      shopDone = daysLeft > 0 ? shiftWorkdays(onOrAfterWorkday(today), daysLeft - 1) : onOrAfterWorkday(today)
+      margin = wb ? workdaysBetween(shopDone, shiftWorkdays(wb.installStart, -1)) : null
+      status = statusFrom(margin)
+    } else if (phase === 'ready') {
+      readyShopHours += shopHours
+      margin = wb ? workdaysBetween(onOrAfterWorkday(today), wb.shopStart) : null
+      status = margin != null && margin < 0 ? 'late' : 'ready'
     } else {
-      engLeft = round1(routeEngHours(j, r) * eng.pace)
-      engDone = finishDay(eng, today, queued[eng.id], engLeft)
-      queued[eng.id] += engLeft
-      if (!wb) status = 'no_due'
-      else {
-        margin = workdaysBetween(engDone, wb.engNeededBy)
-        status = margin < 0 ? 'late' : margin <= TIGHT_DAYS ? 'tight' : 'ok'
-      }
+      engLeft = round1(routeEngHours(j, r) * args.pace)
+      engDone = poolFinishDay(engineers, today, queued, engLeft)
+      queued += engLeft
+      margin = wb ? workdaysBetween(engDone, wb.engNeededBy) : null
+      status = statusFrom(margin)
     }
-    if (ready && wb && margin != null && margin < 0) status = 'late'
 
     out[id] = {
-      id, route: r, ready, engLeft, engineerId: eng?.id ?? null, engDone,
-      shopHours, installDays: wb?.installDays ?? 0, shopDays: wb?.shopDays ?? 0,
-      shopStart: wb?.shopStart ?? null, engNeededBy: wb?.engNeededBy ?? null,
-      margin, status,
+      id, route: r, phase, engLeft, engDone, shopHours, shopLeft, crew,
+      installDays: wb?.installDays ?? 0, shopDays: wb?.shopDays ?? 0,
+      shopStart: wb?.shopStart ?? null, installStart: wb?.installStart ?? null,
+      engNeededBy: wb?.engNeededBy ?? null, shopDone, margin, status,
     }
   }
 
-  let backlogWeeks = 0
-  for (const e of engineers) {
-    if (e.dailyHours > 0) backlogWeeks = Math.max(backlogWeeks, queued[e.id] / e.dailyHours / 5)
-  }
+  const poolDaily = engineers.reduce((s, e) => s + e.dailyHours, 0)
   const late = order.filter((id) => out[id]?.status === 'late')
   const tight = order.filter((id) => out[id]?.status === 'tight')
   return {
     jobs: out,
-    queuedByEngineer: queued,
-    backlogWeeks: round1(backlogWeeks),
+    queuedHours: round1(queued),
+    backlogWeeks: poolDaily > 0 ? round1(queued / poolDaily / 5) : 0,
     readyShopHours: Math.round(readyShopHours),
     readyDays: args.shopDailyHours > 0 ? round1(readyShopHours / args.shopDailyHours) : 0,
+    productionShopHours: Math.round(productionShopHours),
+    productionDays: args.shopDailyHours > 0 ? round1(productionShopHours / args.shopDailyHours) : 0,
     late,
     tight,
   }
 }
 
-/** The cheapest other route that gets a late job on time: fewest other jobs
- *  pushed late, then fewest shop hours. Null when none does. */
+/** The cheapest other route that gets a late engineering job on time: fewest
+ *  other jobs pushed late, then fewest shop hours. Null when none does. */
 export function routeFix(args: Parameters<typeof plan>[0], id: string): Route | null {
   const base = plan(args)
   const cur = base.jobs[id]
-  if (!cur || cur.status !== 'late') return null
-  const curRoute = cur.route
-  const tries = ROUTES.filter((r) => r !== curRoute).map((r) => {
+  if (!cur || cur.status !== 'late' || cur.phase !== 'engineering') return null
+  const tries = ROUTES.filter((r) => r !== cur.route).map((r) => {
     const p = plan({ ...args, routes: { ...(args.routes || {}), [id]: r } })
     return { r, p, job: p.jobs[id] }
-  }).filter((t) => t.job && t.job.status !== 'late' && t.job.status !== 'no_engineer')
+  }).filter((t) => t.job && t.job.status !== 'late')
   if (!tries.length) return null
   tries.sort((a, b) => a.p.late.length - b.p.late.length || a.job.shopHours - b.job.shopHours)
   return tries[0].r

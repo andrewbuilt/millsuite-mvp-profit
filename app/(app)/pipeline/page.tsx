@@ -8,7 +8,7 @@ import { useMemo } from 'react'
 import { useAuth } from '@/lib/auth-context'
 import PlanGate from '@/components/plan-gate'
 import PipelineBoard, { type PipelineApi } from '@/components/pipeline/PipelineBoard'
-import { loadPipeline, saveOrder, saveSnapshot, setCrew, setDueDate, setRoute } from '@/lib/pipeline'
+import { loadPipeline, saveOrder, saveSnapshot, setCrew, setDueDate, setJobCrew, setRoute } from '@/lib/pipeline'
 
 export default function PipelinePage() {
   const { org } = useAuth()
@@ -21,6 +21,7 @@ export default function PipelinePage() {
       setDue: (id, due) => setDueDate(id, due),
       saveOrder: (order) => saveOrder(order),
       setCrew: (n) => setCrew(orgId, n),
+      setJobCrew: (id, n) => setJobCrew(id, n),
       snapshot: (ready, backlog) => saveSnapshot(orgId, ready, backlog),
     }
   }, [orgId])
