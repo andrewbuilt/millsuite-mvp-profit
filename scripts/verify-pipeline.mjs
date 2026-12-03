@@ -41,7 +41,8 @@ ok(learnPace([{ planned: 20, tracked: 30 }, { planned: 20, tracked: 46 }]).pace 
 ok(learnPace([{ planned: 10, tracked: 80 }, { planned: 10, tracked: 80 }]).pace === 3, 'clamped at 3×')
 
 console.log('\nthe plan')
-ok(phaseOf({ engDone: true, shopTracked: 3 }, 1) === 'production' && phaseOf({ engDone: false, shopTracked: 2 }, 1) === 'production', 'shop time tracked = in production, whatever the board says')
+ok(phaseOf({ engDone: true, shopTracked: 3 }, 1) === 'production' && phaseOf({ engDone: false, shopTracked: 3 }, 3) === 'production', 'engineering behind it + shop time = in production')
+ok(phaseOf({ engDone: false, shopTracked: 2 }, 1) === 'engineering', 'Hunt: 2h of finish samples before engineering is done stays In engineering')
 ok(phaseOf({ engDone: true, shopTracked: 0 }, 1) === 'ready' && phaseOf({ engDone: false, shopTracked: 0 }, 3) === 'ready' && phaseOf({ engDone: false, shopTracked: 0 }, 2) === 'engineering', 'ready = engineering behind it and no shop time; else in engineering')
 const job = (id, o) => ({ id, name: id, clientName: null, stage: 'sold', due: null, route: 1, engBudget: 0, engTracked: 0, shopHours: 0, shopTracked: 0, installHours: 0, engDone: false, crew: null, ...o })
 const jobs = {

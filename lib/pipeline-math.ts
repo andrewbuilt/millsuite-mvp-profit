@@ -10,7 +10,7 @@
 //                 anyone can work any job): route 1/2 jobs in Pipeline order,
 //                 at the whole team's engineering hours a day (less PTO and
 //                 holidays), × the shop's pace.
-//   · phases      In production (shop time tracked) · Ready to build
+//   · phases      In production (engineering behind it + shop time tracked) · Ready to build
 //                 (engineering done / route 3, shop not started) · In
 //                 engineering.
 //   · work back   due date = INSTALL DONE (141). Install days, then shop days
@@ -145,10 +145,13 @@ export function isReady(job: Pick<PipeJob, 'engDone'>, r: Route): boolean {
   return job.engDone || r === 3
 }
 
-/** Production once anyone has tracked shop time on it; else ready or not. */
+/** In engineering until engineering is behind it (done on the board, or
+ *  route 3). After that: in production once shop time is tracked, else ready.
+ *  Shop time BEFORE engineering is done (finish samples — Hunt, 2h of Finish
+ *  on Nov 9) doesn't make a job "in production"; it still comes off shop left. */
 export function phaseOf(job: Pick<PipeJob, 'engDone' | 'shopTracked'>, r: Route): Phase {
-  if (job.shopTracked > 0) return 'production'
-  return isReady(job, r) ? 'ready' : 'engineering'
+  if (!isReady(job, r)) return 'engineering'
+  return job.shopTracked > 0 ? 'production' : 'ready'
 }
 
 /** Signed workdays from a to b (b later = positive). */

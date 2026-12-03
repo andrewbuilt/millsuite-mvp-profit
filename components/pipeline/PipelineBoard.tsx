@@ -5,7 +5,7 @@
 // "Millsuite Pipeline Page"
 // ============================================================================
 // ONE order for every sold job, a route per job, and the dates that follow,
-// in three groups: In production (shop time tracked) · Ready to build (the
+// in three groups: In production (engineering done + shop time) · Ready to build (the
 // buffer) · In engineering (one shared line — no assignments; Andrew 12-02).
 // Priority, route and people-on-the-job are decided here; due date can also
 // be set next to the project name (same field). "Engineering done" and the
