@@ -96,6 +96,16 @@
 - **Proof:** tsc + `next build` clean; `verify-portal-b2b` 249 (fresh seed reads "in our court", submit → "waiting on you", Home Bar 3 → 0, the repair rule's five cases, the script's dry-run/guarded-write shape); `verify-approval-callouts` PASS (+8: two insert paths, both SEEDED_BALL, request-change/approve unchanged).
 - **Next:** Andrew's look at Home Bar's portal (should read "In our court" on all five callouts).
 
+**SCOPED 2026-12-07 — INVOICE PARSER 404 FIX + VENDOR DATABASE (ready for Code):** two linked items from Andrew's screenshot.
+
+1. **BUG — "AI extraction failed: 404":** `app/api/parse-invoice/route.ts` calls `model: 'claude-sonnet-4-5'`, which is retired → the Anthropic API 404s. Fix: current model string (`claude-haiku-5-5` is the cheap fit for field extraction; `claude-sonnet-5-5` if haiku misreads real invoices — try haiku first against a couple of real PDFs), check whether the `pdfs-2024-09-25` beta header is still needed or now default, and make the error banner show the API's error message, not just the status code. Exercise with a real vendor invoice before calling it fixed.
+2. **VENDOR DATABASE — build the UI on the existing `vendors` table (001, never wired; check 083 gave it org RLS — rls-audit before shipping UI).** Grows from invoices AND manual adds:
+   - **Migration 142:** `project_expenses.vendor_id` uuid NULL REFERENCES vendors (keep `vendor_name` text as-is — display + history); nothing else, columns all exist.
+   - **Auto-build:** whenever an expense saves (parsed upload or manual entry), case-insensitive trim-match `vendor_name` against vendors in the org; match → stamp vendor_id; no match → insert a bare vendor (name only) + stamp. The parser's extracted vendor name flows through the same one path. No dedupe UI in v1 — but matching is case/whitespace-insensitive so "ABC Supply" and "abc supply" don't fork.
+   - **/vendors page** (nav near the rate book/consumables): searchable list — name, phone/email, payment terms, active; row expands or links to a vendor detail: all the 001 fields editable + computed from the ledger: total spend, invoice count, last invoice date, recent invoices (link to each project's expense). "Add vendor" manual form. Archive = active=false (keep rows; expenses reference them).
+   - **Backfill:** one-shot in 142 or a script — distinct trimmed vendor_names from existing project_expenses become vendor rows + stamp vendor_id (same matcher). Print counts.
+   - **Prove:** verify script — parse-path and manual-path both link/create correctly, case-variant doesn't duplicate, backfill idempotent; rls-audit (vendors not publicly readable); tsc + next build.
+
 **SCOPED 2026-11-13 — HANDOFF POC FROM CONTACTS (ready for Code):** Pull existing contacts into the pre-production handoff POC — and save typed POCs back (Andrew picked two-way).
 
 - **Where:** `components/project/HandoffCard.tsx`, POC section only. Address/deadline untouched. The gate logic (`lib/handoff.ts handoffMissing`) does NOT change — POC stays three denormalized text columns on `projects` (`poc_name/poc_phone/poc_email`), copied, not linked. No migration.
