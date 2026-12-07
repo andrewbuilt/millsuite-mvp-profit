@@ -62,6 +62,7 @@ export const RESERVED_SLUGS = new Set([
   'settings',
   'suggestions',
   'supplies',
+  'vendors',
   'tasks',
   'team',
   'time',

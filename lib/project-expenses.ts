@@ -20,6 +20,7 @@
 // ============================================================================
 
 import { supabase } from './supabase'
+import { ensureVendor, isMissingColumn } from './vendors'
 
 export type ExpenseSource = 'parsed' | 'manual'
 
@@ -102,23 +103,31 @@ export interface ExpenseInput {
 
 /** Insert one bill (+ its parsed line items). Throws on failure. */
 export async function createExpense(input: ExpenseInput): Promise<string> {
-  const { data, error } = await supabase
-    .from('invoices')
-    .insert({
-      org_id: input.orgId,
-      project_id: input.projectId,
-      subproject_id: input.subprojectId || null,
-      vendor_name: input.vendorName.trim(),
-      invoice_number: input.invoiceNumber?.trim() || null,
-      invoice_date: input.invoiceDate || null,
-      total_amount: Math.round(input.amount * 100) / 100,
-      file_url: input.fileUrl ?? null,
-      source: input.source,
-      note: input.note?.trim() || null,
-      entered_by: input.userId ?? null,
-    })
-    .select('id')
-    .single()
+  // The vendor database (144): every bill — parsed or typed — goes through the
+  // one matcher. null = couldn't link; the bill saves anyway.
+  const vendorId = await ensureVendor(input.orgId, input.vendorName)
+  const row: Record<string, unknown> = {
+    org_id: input.orgId,
+    project_id: input.projectId,
+    subproject_id: input.subprojectId || null,
+    vendor_name: input.vendorName.trim(),
+    invoice_number: input.invoiceNumber?.trim() || null,
+    invoice_date: input.invoiceDate || null,
+    total_amount: Math.round(input.amount * 100) / 100,
+    file_url: input.fileUrl ?? null,
+    source: input.source,
+    note: input.note?.trim() || null,
+    entered_by: input.userId ?? null,
+  }
+  if (vendorId) row.vendor_id = vendorId
+  const ins = (r: Record<string, unknown>) => supabase.from('invoices').insert(r).select('id').single()
+  let { data, error } = await ins(row)
+  if (error && vendorId && isMissingColumn(error)) {
+    // Pre-144: invoices.vendor_id isn't there yet. Save the bill unlinked.
+    console.warn('createExpense: run migration 144')
+    delete row.vendor_id
+    ;({ data, error } = await ins(row))
+  }
   if (error) throw error
   const id = (data as { id: string }).id
   if (input.lineItems?.length) {
@@ -154,7 +163,23 @@ export async function updateExpense(
   if (patch.invoiceDate !== undefined) row.invoice_date = patch.invoiceDate || null
   if (patch.amount !== undefined) row.total_amount = Math.round(patch.amount * 100) / 100
   if (patch.note !== undefined) row.note = patch.note?.trim() || null
-  const { data, error } = await supabase.from('invoices').update(row).eq('id', id).select('id')
+  const upd = (r: Record<string, unknown>) => supabase.from('invoices').update(r).eq('id', id).select('id')
+  // A renamed vendor re-links through the same matcher as a new bill.
+  let relinked = false
+  if (patch.vendorName !== undefined) {
+    const cur = await supabase.from('invoices').select('org_id').eq('id', id).maybeSingle()
+    const orgId = (cur.data as { org_id?: string } | null)?.org_id
+    if (orgId) {
+      row.vendor_id = await ensureVendor(orgId, patch.vendorName)
+      relinked = true
+    }
+  }
+  let { data, error } = await upd(row)
+  if (error && relinked && isMissingColumn(error)) {
+    console.warn('updateExpense: run migration 144')
+    delete row.vendor_id
+    ;({ data, error } = await upd(row))
+  }
   if (error) throw error
   if (!data || data.length === 0) throw new Error('That bill could not be found.')
 }

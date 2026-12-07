@@ -91,6 +91,8 @@ const NAV: GroupSpec[] = [
       { href: '/rate-book', label: 'Rate book', feature: 'rate-book' },
       // Ungated: it's an address book, not a priced feature. See migration 102.
       { href: '/supplies', label: 'Supplies' },
+      // Ungated like Supplies: who we buy from. Fills itself from saved bills.
+      { href: '/vendors', label: 'Vendors' },
       // Ungated on purpose: the walkthroughs are how someone learns the app,
       // so they can't sit behind a plan feature flag.
       { href: '/guides', label: 'Guides' },
