@@ -1917,7 +1917,9 @@ CRITICAL: Start with { end with }. No markdown. No backticks.`
       if (!response.ok) {
         const e = await response.text()
         console.error('API HTTP error:', response.status, e)
-        setMessages(prev => [...prev, { role: 'assistant', text: `API returned ${response.status}. Check console.`, type: 'error' }])
+        let why = ''
+        try { why = JSON.parse(e)?.error || '' } catch {}
+        setMessages(prev => [...prev, { role: 'assistant', text: typeof why === 'string' && why ? why : `API returned ${response.status}. Check console.`, type: 'error' }])
         setIsThinking(false)
         return
       }

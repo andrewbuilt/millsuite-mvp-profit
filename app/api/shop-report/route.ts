@@ -89,8 +89,10 @@ export async function POST(req: NextRequest) {
         'content-type': 'application/json',
       },
       body: JSON.stringify({
-        model: 'claude-sonnet-4-5',
-        max_tokens: 1000,
+        // 2026-12-07: claude-sonnet-4-5 was retired (the API answered 404).
+        model: 'claude-sonnet-5-5',
+        // The report is ~300 words; the rest is room for the model's reasoning.
+        max_tokens: 8000,
         messages: [{
           role: 'user',
           content: `You are a shop management consultant for custom millwork and cabinet shops. Give a brief, actionable shop health report based on this data. Be direct and specific — no fluff.
@@ -115,8 +117,26 @@ Keep it under 300 words. Write like you're talking to the shop owner, not writin
       }),
     })
 
+    if (!response.ok) {
+      const errText = await response.text()
+      console.error('Anthropic API error:', response.status, errText)
+      let detail = ''
+      try {
+        detail = JSON.parse(errText)?.error?.message || ''
+      } catch {}
+      return NextResponse.json(
+        { error: `AI report failed (${response.status})${detail ? `: ${detail}` : ''}` },
+        { status: 502 },
+      )
+    }
+
     const aiResponse = await response.json()
-    const report = aiResponse.content?.[0]?.text || 'Unable to generate report'
+    // The reply can open with a reasoning block — take the text blocks only.
+    const report =
+      (aiResponse.content || [])
+        .filter((b: { type: string }) => b.type === 'text')
+        .map((b: { text: string }) => b.text)
+        .join('') || 'Unable to generate report'
 
     return NextResponse.json({ report })
   } catch (err: any) {

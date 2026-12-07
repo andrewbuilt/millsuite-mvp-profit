@@ -46,8 +46,10 @@ export async function POST(req: NextRequest) {
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-5",
-        max_tokens: 8192,
+        // 2026-12-07: claude-sonnet-4-5 was retired (the API answered 404).
+        model: "claude-sonnet-5-5",
+        // Room for the model's own reasoning on top of the reply.
+        max_tokens: 16000,
         system,
         messages,
       }),
@@ -56,13 +58,22 @@ export async function POST(req: NextRequest) {
     if (!response.ok) {
       const errText = await response.text();
       console.error("Anthropic API error:", response.status, errText);
+      // Say what the API said, not just the number.
+      let detail = "";
+      try {
+        detail = JSON.parse(errText)?.error?.message || "";
+      } catch {}
       return NextResponse.json(
-        { error: `Anthropic API returned ${response.status}` },
+        { error: `Anthropic API returned ${response.status}${detail ? `: ${detail}` : ""}` },
         { status: response.status }
       );
     }
 
     const result = await response.json();
+    // The reply can open with a reasoning block; the schedule page only wants text.
+    if (Array.isArray(result.content)) {
+      result.content = result.content.filter((b: { type: string }) => b.type === "text");
+    }
     return NextResponse.json(result);
   } catch (err: any) {
     console.error("schedule-ai route error:", err);
