@@ -43,6 +43,10 @@ ok(/t\.critical \|\| \['overdue', 'today'\]/.test(pm) && /\.sort\(comparePriorit
 // where the creator's own new task starts seen.
 for (const f of ['components/tasks/TasksPanel.tsx', 'components/tasks/ProjectTaskButton.tsx', 'app/(app)/tasks/page.tsx', 'app/(app)/pm/page.tsx'])
   ok(/<NewTaskModal/.test(read(f)) && !/createTask\(/.test(read(f)) && /seenBy: myAssigneeId \? \[myAssigneeId\] : \[\]/.test(row), `${f}: creates through the modal; creator's own new task starts seen`)
+// 2026-12-17: a new task starts assigned to its creator, and only /pm passes its own preset.
+ok(/\{ \.\.\.draft, assignee_ids: \[creatorId\] \}/.test(row) && /assigneeIds: task\.assignee_ids/.test(row) && /if \(p\.assignee_ids\) setAssigneesTouched\(true\)/.test(row), 'new task defaults to its creator until the chips are touched')
+for (const f of ['components/tasks/TasksPanel.tsx', 'components/tasks/ProjectTaskButton.tsx', 'app/(app)/tasks/page.tsx'])
+  ok(!/assigneeIds/.test(read(f)), `${f}: leaves the assignee to the creator default`)
 const lib = read('lib/tasks.ts')
 ok(/need_by, critical, seen_by(, description)?`/.test(lib), 'critical + seen_by ride the top column rung')
 const mig = read('db/migrations/133_tasks_critical_seen.sql')

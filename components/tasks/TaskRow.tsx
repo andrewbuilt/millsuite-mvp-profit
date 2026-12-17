@@ -1136,6 +1136,7 @@ export interface NewTaskPreset {
   needBy: string | null
   critical?: boolean
   projectId?: string | null
+  /** Leave out and the task starts assigned to whoever is creating it. */
   assigneeIds?: string[]
 }
 
@@ -1185,6 +1186,18 @@ export function NewTaskModal({
   /** Only people marked "Gets tasks" on /team are offered. */
   const pickable = useMemo(() => (ctx?.assignees ?? []).filter((a) => a.tasksEnabled), [ctx?.assignees])
 
+  // A new task starts on its CREATOR (2026-12-17). Derived, not seeded into the
+  // draft, so it still lands if the roster loads after the modal opens — and it
+  // stops applying the moment someone touches the chips, so removing yourself
+  // sticks. Someone not marked "Gets tasks" has no chip to remove, so they
+  // aren't preset.
+  const [assigneesTouched, setAssigneesTouched] = useState(false)
+  const creatorId = ctx?.myAssigneeId ?? null
+  const task = useMemo<Task>(() => {
+    if (assigneesTouched || preset.assigneeIds || !creatorId || !pickable.some((a) => a.id === creatorId)) return draft
+    return { ...draft, assignee_ids: [creatorId] }
+  }, [assigneesTouched, preset.assigneeIds, creatorId, pickable, draft])
+
   if (!ctx) return null
   const { taskTags, saveTags, refresh, myAssigneeId } = ctx
 
@@ -1217,7 +1230,7 @@ export function NewTaskModal({
         needBy: draft.need_by,
         critical: draft.critical,
         projectId: draft.project_id,
-        assigneeIds: draft.assignee_ids,
+        assigneeIds: task.assignee_ids,
         tags: draft.tags,
         links: draft.links,
         description: draft.description,
@@ -1236,7 +1249,7 @@ export function NewTaskModal({
   return (
     <TaskModal
       create
-      task={draft}
+      task={task}
       projects={ctx.projects}
       assignees={pickable}
       nameByUserId={ctx.nameByUserId}
@@ -1245,7 +1258,10 @@ export function NewTaskModal({
       extrasAvailable={ctx.extrasAvailable}
       onClose={onClose}
       onRun={run}
-      onPatch={async (p) => setDraft((d) => ({ ...d, ...p }) as Task)}
+      onPatch={async (p) => {
+        if (p.assignee_ids) setAssigneesTouched(true)
+        setDraft((d) => ({ ...d, ...p }) as Task)
+      }}
       onCreate={() => void create()}
       busy={busy}
       error={error}
