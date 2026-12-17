@@ -188,6 +188,14 @@ export async function clockIn(args: {
   return data as TimeEntry
 }
 
+/** Is this entry still running? A board left open can show a clock that was
+ *  already stopped on the phone; stopping it again would stretch it to now.
+ *  A failed read says yes, so Stop still tries (and reports its own error). */
+export async function isStillRunning(entryId: string): Promise<boolean> {
+  const { data, error } = await supabase.from('time_entries').select('ended_at').eq('id', entryId).maybeSingle()
+  return error ? true : !!data && !data.ended_at
+}
+
 /** Stamp ended_at + duration_minutes on a running entry. */
 export async function clockOut(entry: TimeEntry, notes?: string | null): Promise<void> {
   const started = entry.started_at ? new Date(entry.started_at).getTime() : Date.now()

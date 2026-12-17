@@ -8,7 +8,7 @@ import { useAuth } from '@/lib/auth-context'
 import PlanGate from '@/components/plan-gate'
 import EngBoard, { type BoardApi } from '@/components/engineering/EngBoard'
 import { loadEngBoard, assignProject, updateAssignment, unassignProject, setEngineeringDone, savePoolOrder } from '@/lib/eng-board'
-import { clockIn, clockOut, type TimeEntry } from '@/lib/worker-time'
+import { clockIn, clockOut, isStillRunning, type TimeEntry } from '@/lib/worker-time'
 
 export default function EngineeringPage() {
   const { user, org } = useAuth()
@@ -25,7 +25,11 @@ export default function EngineeringPage() {
       startTimer: async (userId, projectId, subprojectId, departmentId) => {
         await clockIn({ orgId, userId, projectId, subprojectId, departmentId })
       },
-      stopTimer: (entry) => clockOut(entry as unknown as TimeEntry),
+      // Already stopped on another device (phone at the router)? Then leave it —
+      // stamping it again would stretch that entry to now.
+      stopTimer: async (entry) => {
+        if (await isStillRunning(entry.id)) await clockOut(entry as unknown as TimeEntry)
+      },
       savePoolOrder: (ids) => savePoolOrder(orgId, ids),
       canTime: !!user,
     }

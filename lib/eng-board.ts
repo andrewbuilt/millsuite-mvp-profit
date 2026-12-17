@@ -17,7 +17,8 @@ import { loadPracticeProjectIds } from './practice'
 import { loadArchivedProjectIds } from './project-archive'
 import { loadTempProjectIds } from './temp-projects'
 import type { Division } from './eng-board-math'
-import { dateKey } from './eng-board-math'
+import { dateKey, parseKey } from './eng-board-math'
+import { clockDeptsFor, type ClockDept } from './eng-clock'
 
 export const ENG_DEPT = 'eng'
 /** Stages whose engineering is live work. Archived / lost / complete are out. */
@@ -102,6 +103,12 @@ export interface BoardData {
   /** Every department's estimated hours per project (the same rollup the eng
    *  figure comes from) — /pipeline reads the shop + install numbers. */
   laborByProject?: Record<string, { total: number; byDept: Record<string, number> }>
+  /** member id → the departments on their clock bar. Only people who split
+   *  their time (engineering + a shop dept) are in here — see lib/eng-clock. */
+  clockDepts?: Record<string, ClockDept[]>
+  /** Today's entries, EVERY department, for the people in clockDepts. Kept
+   *  apart from `entries`, which is engineering time the plan is built on. */
+  clockEntries?: BoardEntry[]
 }
 
 /** Same name heuristic lib/project-hours maps the 'eng' labor key with. */
@@ -132,7 +139,9 @@ async function fetchAllRows(
 
 export async function loadEngBoard(orgId: string, windowStart: string, horizonEnd: string): Promise<BoardData> {
   const [{ data: depts }, { data: projs }, setup, practice, archived, temp, planRes, poolRes] = await Promise.all([
-    supabase.from('departments').select('id, name, active').eq('org_id', orgId),
+    // `*`, not named columns: counts_in_capacity is 128, and a missing column
+    // would fail the whole read.
+    supabase.from('departments').select('*').eq('org_id', orgId),
     supabase.from('projects').select('id, name, client_name, stage').eq('org_id', orgId).in('stage', BOARD_STAGES),
     loadShopRateSetup(orgId),
     loadPracticeProjectIds(orgId),
@@ -151,6 +160,13 @@ export async function loadEngBoard(orgId: string, windowStart: string, horizonEn
     .filter((m) => m.active !== false && (m.dept_assignments || []).some((d) => engSet.has(d)))
     .map((m) => ({ member: m, dailyHours: memberDailyHours(m) }))
     .sort((a, b) => a.member.name.localeCompare(b.member.name))
+
+  const clockDepts: Record<string, ClockDept[]> = {}
+  for (const { member } of engineers) {
+    const list = clockDeptsFor(member.dept_assignments || [], (depts || []) as Array<{ id: string; name: string }>, engDeptIds)
+    if (list.length) clockDepts[member.id] = list
+  }
+  const clockUserIds = engineers.filter((e) => clockDepts[e.member.id]).map((e) => e.member.user_id).filter(Boolean) as string[]
 
   const kept = ((projs || []) as Array<{ id: string; name: string; client_name: string | null; stage: string }>)
     .filter((p) => !practice.has(p.id) && !archived.has(p.id))
@@ -172,7 +188,7 @@ export async function loadEngBoard(orgId: string, windowStart: string, horizonEn
   }))
 
   const userIds = engineers.map((e) => e.member.user_id).filter(Boolean) as string[]
-  const [hours, trackedRes, windowRes, runningRes, overridesRes, subsRes] = await Promise.all([
+  const [hours, trackedRes, windowRes, runningRes, overridesRes, subsRes, clockRes] = await Promise.all([
     loadProjectsLaborHours(orgId, ids),
     ids.length && engDeptIds.length
       ? fetchAllRows((from, to) => supabase.from('time_entries').select('project_id, started_at, ended_at, duration_minutes')
@@ -193,6 +209,10 @@ export async function loadEngBoard(orgId: string, windowStart: string, horizonEn
       .eq('org_id', orgId).gte('override_date', windowStart).lte('override_date', horizonEnd),
     ids.length
       ? supabase.from('subprojects').select('id, name, project_id, sort_order').in('project_id', ids).order('sort_order')
+      : Promise.resolve({ data: [] }),
+    clockUserIds.length
+      ? supabase.from('time_entries').select('id, user_id, project_id, subproject_id, department_id, started_at, ended_at, duration_minutes, created_at, notes')
+          .eq('org_id', orgId).in('user_id', clockUserIds).gte('started_at', parseKey(dateKey(new Date())).toISOString())
       : Promise.resolve({ data: [] }),
   ])
 
@@ -260,7 +280,7 @@ export async function loadEngBoard(orgId: string, windowStart: string, horizonEn
     ? null
     : ((poolRes.data || []) as Array<{ project_id: string }>).map((r) => r.project_id)
 
-  return { engDeptIds, engineers, projects, assignments, entries, outByMember, offByMember, subsByProject, planError, poolOrder, laborByProject: hours }
+  return { engDeptIds, engineers, projects, assignments, entries, outByMember, offByMember, subsByProject, planError, poolOrder, laborByProject: hours, clockDepts, clockEntries: (clockRes.data || []) as BoardEntry[] }
 }
 
 /** Local-day key of an entry (started_at, else created_at). */

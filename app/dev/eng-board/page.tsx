@@ -13,13 +13,22 @@ import { useMemo, useRef } from 'react'
 import { notFound } from 'next/navigation'
 import EngBoard, { type BoardApi } from '@/components/engineering/EngBoard'
 import { entryMinutes, type BoardData, type BoardEntry } from '@/lib/eng-board'
+import { clockDeptsFor } from '@/lib/eng-clock'
 import type { TeamMember } from '@/lib/shop-rate-setup'
 import { dateKey, workdaysFrom, mondayOfKey } from '@/lib/eng-board-math'
 
 const ENG = 'dept-eng'
+// Trent's row: engineering + CNC + assembly (+ management, which never counts),
+// so his tab shows the clock bar and nobody else's does.
+const DEPTS = [
+  { id: 'dept-mgmt', name: 'MGMT', counts_in_capacity: false },
+  { id: ENG, name: 'Engineering' },
+  { id: 'dept-cnc', name: 'CNC' },
+  { id: 'dept-asm', name: 'Assembly' },
+]
 
-function member(id: string, name: string, userId: string | null): TeamMember {
-  return { id, name, annual_comp: 0, billable: true, dept_assignments: [ENG], tasks_enabled: true, user_id: userId, hours_per_week: 40, active: true } as TeamMember
+function member(id: string, name: string, userId: string | null, depts: string[] = [ENG]): TeamMember {
+  return { id, name, annual_comp: 0, billable: true, dept_assignments: depts, tasks_enabled: true, user_id: userId, hours_per_week: 40, active: true } as TeamMember
 }
 
 function fixture(): BoardData {
@@ -59,8 +68,9 @@ function fixture(): BoardData {
     engDeptIds: [ENG],
     engineers: [
       { member: member('m-e', 'Evan Otero', 'u-e'), dailyHours: 8 },
+      { member: member('m-n', 'Nolan (no login)', null), dailyHours: 8 },
       { member: member('m-h', 'Hunter', 'u-h'), dailyHours: 8 },
-      { member: member('m-t', 'Trent Trask', null), dailyHours: 8 },
+      { member: member('m-t', 'Trent Trask', 'u-t', DEPTS.map((d) => d.id)), dailyHours: 8 },
     ],
     projects: [
       proj('towers', 'Towers – Wall paneling', 18),
@@ -83,6 +93,7 @@ function fixture(): BoardData {
       { id: 'a4', org_id: 'o', project_id: 'bonzer', member_id: 'm-e', dept: 'eng', priority: 4, divisions: null, firm_date: null, board_hours: null, start_date: null, done_at: null },
       { id: 'a5', org_id: 'o', project_id: 'schiller', member_id: 'm-e', dept: 'eng', priority: 5, divisions: null, firm_date: null, board_hours: null, start_date: null, done_at: null },
       { id: 'a6', org_id: 'o', project_id: 'murtagh', member_id: 'm-h', dept: 'eng', priority: 6, divisions: null, firm_date: null, board_hours: null, start_date: null, done_at: null },
+      { id: 'a8', org_id: 'o', project_id: 'batia', member_id: 'm-t', dept: 'eng', priority: 8, divisions: null, firm_date: null, board_hours: null, start_date: null, done_at: null },
       { id: 'a7', org_id: 'o', project_id: 'chancey', member_id: 'm-h', dept: 'eng', priority: 7, divisions: null, firm_date: null, board_hours: null, start_date: null, done_at: null },
     ],
     entries,
@@ -92,13 +103,15 @@ function fixture(): BoardData {
       'm-e': { [hol]: 8, [workdaysFrom(today, 4)[3]]: 4 },
       'm-h': { [hol]: 8, [workdaysFrom(today, 6)[5]]: 8 },
       'm-t': { [hol]: 8 },
+      'm-n': {},
     },
     offByMember: {
       'm-e': { [hol]: { holiday: true, label: 'Thanksgiving', hours: 8 }, [workdaysFrom(today, 4)[3]]: { holiday: false, label: 'Dentist', hours: 4 } },
       'm-h': { [hol]: { holiday: true, label: 'Thanksgiving', hours: 8 }, [workdaysFrom(today, 6)[5]]: { holiday: false, label: '', hours: 8 } },
       'm-t': { [hol]: { holiday: true, label: 'Thanksgiving', hours: 8 } },
     },
-    subsByProject: { kinser: [{ id: 's1', name: 'Kitchen' }, { id: 's2', name: 'Primary bath' }] },
+    clockDepts: { 'm-t': clockDeptsFor(DEPTS.map((d) => d.id), DEPTS, [ENG]) },
+    subsByProject: { batia: [{ id: 'b1', name: 'Study' }, { id: 'b2', name: 'Library' }], jw: [{ id: 'j1', name: 'Lobby desk' }], kinser: [{ id: 's1', name: 'Kitchen' }, { id: 's2', name: 'Primary bath' }] },
     planError: null,
     poolOrder: [],
   }
@@ -114,7 +127,8 @@ export default function EngBoardFixture() {
       // Like loadEngBoard: tracked = every eng entry, running counted to now.
       load: async () => {
         const d: BoardData = JSON.parse(JSON.stringify(s()))
-        for (const p of d.projects) p.trackedMinutes = d.entries.filter((e) => e.project_id === p.id).reduce((t, e) => t + entryMinutes(e), 0)
+        for (const p of d.projects) p.trackedMinutes = d.entries.filter((e) => e.project_id === p.id && e.department_id === ENG).reduce((t, e) => t + entryMinutes(e), 0)
+        d.clockEntries = d.entries.filter((e) => e.user_id === 'u-t')
         return d
       },
       assign: async (projectId, memberId, priority, boardHours) => {

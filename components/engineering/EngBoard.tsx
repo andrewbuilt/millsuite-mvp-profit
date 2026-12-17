@@ -22,6 +22,7 @@
 // ============================================================================
 
 import { SHOP_WORK_LABEL } from '@/lib/shop-work'
+import ClockBar from './ClockBar'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { X } from 'lucide-react'
 import { MONO, UI_FONT } from '@/lib/schedule-style'
@@ -353,13 +354,20 @@ export default function EngBoard({ api, meUserId = null }: { api: BoardApi; meUs
     onDrop: (e: React.DragEvent) => { e.preventDefault(); e.stopPropagation(); dropOn(target, beforeId) },
   })
 
+  /** Untagged time counts as engineering here, as it always has. */
+  function isEngEntry(e: BoardEntry): boolean {
+    return !e.department_id || !!data?.engDeptIds.includes(e.department_id)
+  }
+
   function toggleTimer(memberId: string, pid: string, subId: string | null = null) {
     const eng = data?.engineers.find((e) => e.member.id === memberId)
     const userId = eng?.member.user_id
     if (!userId) return
     const running = runningByMember.get(memberId)
     run(async () => {
-      if (running && running.project_id === pid) await api.stopTimer(running)
+      // Only an ENGINEERING clock on this job is "this row is running" — CNC on
+      // the same job isn't, so Start here switches to engineering.
+      if (running && running.project_id === pid && isEngEntry(running)) await api.stopTimer(running)
       else await api.startTimer(userId, pid, subId, data!.engDeptIds[0] || null)
     })
   }
@@ -454,14 +462,38 @@ export default function EngBoard({ api, meUserId = null }: { api: BoardApi; meUs
               const last = list.map((a) => stripByProject.get(a.project_id)?.end || '').sort().pop() || null
               const running = runningByMember.get(selEng.member.id) || null
               const runningElsewhere = running && !assignmentByProject.has(running.project_id) ? (running.project_id ? projectById.get(running.project_id)?.name || 'other work' : SHOP_WORK_LABEL) : null
+              const clockDepts = data?.clockDepts?.[selEng.member.id] || []
+              const clockUser = selEng.member.user_id || null
               return (
                 <>
+                  {/* Someone who splits their day (eng + CNC + assembly) gets one clock for all of it. */}
+                  {clockDepts.length > 0 && (
+                    <ClockBar
+                      key={selEng.member.id}
+                      depts={clockDepts}
+                      running={running}
+                      entries={(data?.clockEntries || []).filter((e) => e.user_id === clockUser)}
+                      listIds={list.map((a) => a.project_id)}
+                      projects={data?.projects || []}
+                      subsByProject={data?.subsByProject || {}}
+                      today={today}
+                      clockMs={clockMs}
+                      clockText={clockText(running?.started_at || null, clockMs)}
+                      canRun={api.canTime && !!clockUser}
+                      noLoginNote={clockUser ? null : `${selEng.member.name} has no login, so the timer can’t run for them — link one on /team.`}
+                      busy={busy}
+                      onStart={(pid, subId, deptId) => { if (clockUser) run(() => api.startTimer(clockUser, pid, subId, deptId)) }}
+                      onStop={(entry) => run(() => api.stopTimer(entry))}
+                      onRefresh={reload}
+                    />
+                  )}
+
                   {/* Summary */}
                   <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     <Pill muted>{last ? `Booked through ${shortDay(last)}` : 'Nothing booked'}</Pill>
                     {late > 0 && <Pill warn>{late} late {late === 1 ? 'job' : 'jobs'}</Pill>}
                     {overDays > 0 && <Pill warn>Over {fmtH(selEng.dailyHours)}h on {overDays} {overDays === 1 ? 'day' : 'days'}</Pill>}
-                    {runningElsewhere && <Pill muted>Timer on: {runningElsewhere}</Pill>}
+                    {runningElsewhere && clockDepts.length === 0 && <Pill muted>Timer on: {runningElsewhere}</Pill>}
                   </div>
 
                   {/* The list */}
@@ -482,7 +514,7 @@ export default function EngBoard({ api, meUserId = null }: { api: BoardApi; meUs
                       const left = Math.max(0, budget - trackedNow)
                       const overBy = Math.max(0, trackedNow - budget)
                       const pct = budget > 0 ? Math.min(100, (trackedNow / budget) * 100) : 100
-                      const timing = running?.project_id === a.project_id
+                      const timing = !!running && running.project_id === a.project_id && isEngEntry(running)
                       const canRun = api.canTime && !!selEng.member.user_id
                       const rowKey = `q:${a.project_id}`
                       return (
