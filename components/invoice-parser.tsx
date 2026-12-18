@@ -372,7 +372,6 @@ export default function InvoiceParser({
                 <tbody className="divide-y divide-[#F3F4F6]">
                   {pieces.map((p) => {
                     const li = lines[p.line]
-                    const split = pieces.filter((x) => x.line === p.line).length > 1
                     return (
                       <tr key={p.key} className={p.head ? '' : 'bg-[#F8FAFF]'}>
                         <td className="px-4 py-2 text-[#111]">
@@ -384,16 +383,7 @@ export default function InvoiceParser({
                           )}
                         </td>
                         <td className="px-2 py-2 text-right">
-                          {split ? (
-                            <input
-                              type="number" min={0} step="any" inputMode="decimal" aria-label="Quantity"
-                              value={p.qty}
-                              onChange={(e) => edit(setPieceQty(pieces, p.key, parseFloat(e.target.value)))}
-                              className="w-[68px] text-right font-mono tabular-nums bg-white border border-[#E5E7EB] rounded-md px-2 py-1 outline-none focus:border-[#2563EB]"
-                            />
-                          ) : (
-                            <span className="font-mono tabular-nums text-[#6B7280]">{p.qty}</span>
-                          )}
+                          <QtyInput value={p.qty} onChange={(q) => edit(setPieceQty(pieces, p.key, q))} />
                         </td>
                         <td className="px-2 py-2 text-right font-mono tabular-nums text-[#6B7280]">{fmtMoney(li.unit_price)}</td>
                         <td className="px-3 py-2">
@@ -465,7 +455,10 @@ export default function InvoiceParser({
                 ) : null
               })()}
               {alloc.dropped >= 0.01 && (
-                <span className="text-[#92400E]">· {fmtMoney(alloc.dropped)} deleted, not saved</span>
+                <span className="text-[#92400E]">· {fmtMoney(alloc.dropped)} left off, not saved</span>
+              )}
+              {alloc.dropped <= -0.01 && (
+                <span className="text-[#B91C1C]">· {fmtMoney(-alloc.dropped)} more than the bill — check the quantities</span>
               )}
             </div>
           )}
@@ -559,5 +552,35 @@ export default function InvoiceParser({
         </div>
       )}
     </div>
+  )
+}
+
+/** A quantity box you can type in freely ("0.", "" while retyping) — it only
+ *  reports numbers, and follows the row when another row changes it. */
+function QtyInput({ value, onChange }: { value: number; onChange: (q: number) => void }) {
+  const [text, setText] = useState(String(value))
+  const [focused, setFocused] = useState(false)
+  /** A click's mouseup would undo the select-all that focus just did. */
+  const justFocused = useRef(false)
+  useEffect(() => {
+    if (!focused || parseFloat(text) !== value) setText(String(value))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value])
+  return (
+    <input
+      inputMode="decimal"
+      aria-label="Quantity"
+      value={text}
+      onFocus={(e) => { setFocused(true); justFocused.current = true; e.target.select() }}
+      onMouseUp={(e) => { if (justFocused.current) e.preventDefault(); justFocused.current = false }}
+      onBlur={() => { setFocused(false); setText(String(value)) }}
+      onChange={(e) => {
+        const t = e.target.value.replace(/[^0-9.]/g, '')
+        setText(t)
+        const n = parseFloat(t)
+        if (Number.isFinite(n)) onChange(n)
+      }}
+      className="w-[68px] text-right font-mono tabular-nums bg-white border border-[#E5E7EB] rounded-md px-2 py-1 outline-none focus:border-[#2563EB]"
+    />
   )
 }

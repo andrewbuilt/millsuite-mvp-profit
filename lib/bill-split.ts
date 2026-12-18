@@ -13,9 +13,16 @@
 //     dollars ("+ tax split by line"), so a job pays tax on what it bought.
 //   · A deleted line is not saved anywhere — its dollars AND its tax share
 //     leave the bill (e.g. shop stock nobody should carry).
-//   · A split piece is a share of the line's QUANTITY; its dollars are that
-//     share of the line's printed total (not qty × price — a discounted line
-//     still adds up to what the vendor charged).
+//   · Every row's dollars = its qty × the unit price (Andrew 12-18: "set how
+//     many go to each job and have the total update from the unit price").
+//     A line with no unit price falls back to its share of the printed total.
+//   · Quantity: a whole line's qty is editable (fewer = the rest is left off,
+//     like a deleted line). Split pieces SHARE their line's qty — changing one
+//     takes from / gives back to the others, so a line never goes over what
+//     was billed.
+//   · Extras = grand total − each line at its BILLED qty × price, so a
+//     discount the vendor took off a line rides along like tax does, and an
+//     untouched bill always saves to the grand total.
 //   · Cents: every job's amount is rounded, and the job with the most dollars
 //     takes the rounding, so the saved bills add up to the bill exactly.
 // ============================================================================
@@ -47,9 +54,19 @@ export function startPieces(lines: ParsedLine[], projectId: string): Piece[] {
   return lines.map((l, i) => ({ key: nextKey(), line: i, head: true, qty: Number(l.quantity) || 0, projectId }))
 }
 
-/** A piece's dollars before tax: its share of the line's printed total. */
+/** A line's dollars at its billed qty — what the extras are measured against. */
+export function lineBasis(l: ParsedLine): number {
+  const q = Number(l.quantity) || 0
+  const u = Number(l.unit_price) || 0
+  return u > 0 && q > 0 ? q * u : Number(l.total) || 0
+}
+
+/** A row's dollars before tax: qty × unit price (or, with no unit price, its
+ *  share of the printed total). */
 export function pieceTotal(p: Piece, lines: ParsedLine[]): number {
   const l = lines[p.line]
+  const u = Number(l.unit_price) || 0
+  if (u > 0) return p.qty * u
   const q = Number(l.quantity) || 0
   if (q <= 0) return p.head ? Number(l.total) || 0 : 0
   return ((Number(l.total) || 0) * p.qty) / q
@@ -67,14 +84,17 @@ export function splitLine(pieces: Piece[], line: number, projectId = ''): Piece[
   return out
 }
 
-/** Change one piece's quantity; the line's total quantity never changes —
- *  the difference comes from (or goes back to) the head, or for the head, the
- *  last piece. Clamped so nothing goes below zero. */
+/** Change one row's quantity. A whole line: set freely (not below zero).
+ *  A split piece: the line's quantity stays put — the difference comes from
+ *  (or goes back to) the head, or for the head, the last piece. */
 export function setPieceQty(pieces: Piece[], key: string, raw: number): Piece[] {
   const me = pieces.find((p) => p.key === key)
   if (!me) return pieces
   const sibs = pieces.filter((p) => p.line === me.line)
-  if (sibs.length < 2) return pieces
+  if (sibs.length < 2) {
+    const q = rq(Math.max(0, Number.isFinite(raw) ? raw : 0))
+    return pieces.map((p) => (p.key === key ? { ...p, qty: q } : p))
+  }
   const other = me.head ? sibs[sibs.length - 1] : sibs.find((p) => p.head)!
   const pool = rq(me.qty + other.qty)
   const want = rq(Math.min(pool, Math.max(0, Number.isFinite(raw) ? raw : 0)))
@@ -101,14 +121,15 @@ export interface Allocation {
   jobs: JobBill[]
   /** Grand total − the lines (tax, freight, fees). Can be negative (a discount). */
   extras: number
-  /** Dollars left off — deleted lines and their share of the extras. */
+  /** Dollars left off — deleted lines, quantity taken off, and their share of
+   *  the extras. Negative = saving MORE than the bill (a qty raised past it). */
   dropped: number
   /** Rows with no job picked yet. */
   unassigned: number
 }
 
 export function allocate(lines: ParsedLine[], pieces: Piece[], grandTotal: number): Allocation {
-  const lineSum = lines.reduce((s, l) => s + (Number(l.total) || 0), 0)
+  const lineSum = lines.reduce((s, l) => s + lineBasis(l), 0)
   const grand = Number(grandTotal) || 0
   const extras = r2(grand - lineSum)
   const rate = lineSum > 0 ? extras / lineSum : 0

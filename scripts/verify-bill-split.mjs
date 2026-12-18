@@ -43,6 +43,20 @@ ok(!A.jobs.some((j) => j.projectId === 'bonzer') && A.dropped === 66.65 && Math.
 D = removePiece(P, P[0].key)
 ok(D.length === 1 && D[0].line === 1, 'deleting the top row of a split line deletes the whole line')
 
+console.log('Qty on every row, total = qty × unit price')
+let Q = setPieceQty(startPieces(LINES, 'this'), startPieces(LINES, 'this')[0].key, 18)
+Q = startPieces(LINES, 'this'); Q = setPieceQty(Q, Q[0].key, 18)
+ok(Q[0].qty === 18 && pieceTotal(Q[0], LINES) === 1944, 'a whole line edits freely: 18 × $108 = $1,944')
+A = allocate(LINES, Q, GRAND)
+ok(A.dropped === 232.2 && Math.round((sum(A) + A.dropped) * 100) / 100 === GRAND, `the 2 sheets taken off leave with their tax ($${A.dropped})`)
+Q = splitLine(Q, 0, 'jw')
+ok(Q[0].qty + Q[1].qty === 18, 'a split shares the edited qty (18), not the billed 20')
+Q = setPieceQty(Q, Q[0].key, 5)
+ok(Q[0].qty === 5 && Q[1].qty === 13 && pieceTotal(Q[1], LINES) === 1404, 'setting the top row sends the rest to the split row (13 × $108)')
+const DISC = [{ description: 'hinges', quantity: 2, unit_price: 60, total: 100 }]
+A = allocate(DISC, startPieces(DISC, 'a'), 107)
+ok(amt(A, 'a') === 107 && A.extras === -13, 'a line discount rides with the extras; untouched still saves the bill exactly')
+
 console.log('Edges')
 ok(setPieceQty(P, P[1].key, 99)[0].qty === 0 && setPieceQty(P, P[1].key, -3)[1].qty === 0, 'quantities clamp to the line (no negatives, never more than 20)')
 const one = splitLine(startPieces(LINES, 'this'), 1, 'b')
@@ -57,6 +71,7 @@ ok(A.jobs.length === 0, 'a bill with no lines leaves it to the parser (whole-bil
 
 console.log('Wiring')
 const parser = fs.readFileSync('components/invoice-parser.tsx', 'utf8')
+ok(/setPieceQty\(pieces, p\.key/.test(parser) && !/\{split \? \(/.test(parser), 'every row has a qty box, not only split rows')
 ok(/allocate\(/.test(parser) && /createExpense\(/.test(parser) && /deleteExpense\(/.test(parser), 'parser saves one bill per job, and undoes the ones it made if a later one fails')
 ok(/Split with /.test(parser), 'each split bill names the other jobs in its note')
 
