@@ -3,8 +3,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/lib/auth-context'
-import { createExpense, listProjectExpenses, findLikelyDuplicates, type ProjectExpense } from '@/lib/project-expenses'
-import { Upload, FileText, Loader2, Check, X, AlertCircle } from 'lucide-react'
+import { createExpense, deleteExpense, listProjectExpenses, findLikelyDuplicates, type ProjectExpense } from '@/lib/project-expenses'
+import { allocate, pieceTotal, removePiece, setPieceQty, splitLine, startPieces, type Piece } from '@/lib/bill-split'
+import { Upload, Loader2, Check, AlertCircle, Trash2, CornerDownRight } from 'lucide-react'
 
 // ============================================================================
 // The vendor-invoice dropzone. Reads a bill (/api/parse-invoice), asks WHICH
@@ -15,6 +16,10 @@ import { Upload, FileText, Loader2, Check, X, AlertCircle } from 'lucide-react'
 //   · the project page's Material modal — `projectId` given, the picker hides
 // A likely duplicate (same vendor + amount, dates within a week) WARNS before
 // saving; it never blocks.
+//
+// Per-line jobs (2026-12-18): each line picks its job, can be deleted, or split
+// between jobs; the bill saves as one bill PER JOB with its share of the tax —
+// see lib/bill-split for the money rules.
 // ============================================================================
 
 // ── Types ──
@@ -78,6 +83,9 @@ export default function InvoiceParser({
   const [saved, setSaved] = useState(false)
   /** Likely duplicates found on the first Save press; a second press saves. */
   const [dupes, setDupes] = useState<ProjectExpense[] | null>(null)
+  /** The bill's rows: whole lines and split pieces, each with its job. */
+  const [pieces, setPieces] = useState<Piece[]>([])
+  const [savedJobs, setSavedJobs] = useState(0)
 
   useEffect(() => {
     if (fixedProjectId) setSelectedProjectId(fixedProjectId)
@@ -151,7 +159,16 @@ export default function InvoiceParser({
         }
 
         const data: ParsedInvoice = await res.json()
+        const toNum = (v: unknown) => parseFloat(String(v ?? '').replace(/[$,]/g, '')) || 0
+        data.total_amount = toNum(data.total_amount)
+        data.line_items = (data.line_items || []).map((li) => ({
+          description: li.description || '',
+          quantity: toNum(li.quantity),
+          unit_price: toNum(li.unit_price),
+          total: toNum(li.total),
+        }))
         setParsed(data)
+        setPieces(startPieces(data.line_items, fixedProjectId || ''))
       } catch (err: any) {
         setError(err.message || 'Failed to parse invoice')
       } finally {
@@ -159,7 +176,7 @@ export default function InvoiceParser({
       }
     }
     reader.readAsDataURL(file)
-  }, [org?.id])
+  }, [org?.id, fixedProjectId])
 
   function onDrop(e: React.DragEvent) {
     e.preventDefault()
@@ -176,53 +193,77 @@ export default function InvoiceParser({
 
   // ── Save to DB ──
 
+  const lines = parsed?.line_items || []
+  const byLine = lines.length > 0
+  const alloc = parsed && byLine ? allocate(lines, pieces, parsed.total_amount) : null
+  /** Where the subproject applies: this project in the modal, or the job the
+   *  "All lines" picker set on /pm. */
+  const subTarget = fixedProjectId || selectedProjectId
+  const projectName = (id: string) => (id === fixedProjectId ? 'This project' : projects.find((p) => p.id === id)?.name || 'Another job')
+  const realName = (id: string) => projects.find((p) => p.id === id)?.name || (id === fixedProjectId ? 'this project' : 'another job')
+  const canSave = !!parsed && !saving && (byLine ? !!alloc && alloc.unassigned === 0 && alloc.jobs.length > 0 : !!selectedProjectId)
+
+  function setAll(id: string) {
+    setSelectedProjectId(id)
+    setSelectedSubprojectId('')
+    setDupes(null)
+    if (id) setPieces((ps) => ps.map((p) => ({ ...p, projectId: id })))
+  }
+  function edit(next: Piece[]) {
+    setPieces(next)
+    setDupes(null)
+  }
+
   async function saveInvoice() {
-    if (!parsed || !selectedProjectId || !org?.id) return
+    if (!parsed || !org?.id || !canSave) return
     setSaving(true)
     setError(null)
 
+    // What goes where: per job from the lines, or (no lines parsed) the whole bill.
+    const jobs = alloc
+      ? alloc.jobs
+      : [{ projectId: selectedProjectId, amount: parsed.total_amount, lines: [] as NonNullable<typeof alloc>['jobs'][number]['lines'] }]
+    const made: string[] = []
     try {
-      const toNum = (v: any) => parseFloat(String(v).replace(/,/g, '')) || 0
-      const amount = toNum(parsed.total_amount)
-
-      // Duplicate check on the FIRST press only — the warning names what it
-      // matched; pressing Save again means "yes, it's a different bill".
+      // Duplicate check on the FIRST press only, per job — the warning names
+      // what it matched; pressing Save again means "yes, it's a different bill".
       if (dupes === null) {
-        const existing = await listProjectExpenses(selectedProjectId)
-        const hits = findLikelyDuplicates(existing, {
-          vendor_name: parsed.vendor_name || '',
-          amount,
-          invoice_date: parsed.invoice_date || null,
-        })
+        const hits: ProjectExpense[] = []
+        for (const j of jobs) {
+          const existing = await listProjectExpenses(j.projectId)
+          hits.push(...findLikelyDuplicates(existing, { vendor_name: parsed.vendor_name || '', amount: j.amount, invoice_date: parsed.invoice_date || null }))
+        }
         if (hits.length > 0) {
           setDupes(hits)
           return
         }
       }
 
-      await createExpense({
-        orgId: org.id,
-        projectId: selectedProjectId,
-        subprojectId: selectedSubprojectId || null,
-        vendorName: parsed.vendor_name || 'Unknown vendor',
-        invoiceNumber: parsed.invoice_number || null,
-        invoiceDate: parsed.invoice_date || null,
-        amount,
-        source: 'parsed',
-        userId: user?.id ?? null,
-        lineItems: (parsed.line_items || []).map((li) => ({
-          description: li.description,
-          quantity: toNum(li.quantity),
-          unit_price: toNum(li.unit_price),
-          total: toNum(li.total),
-        })),
-      })
+      for (const j of jobs) {
+        const others = jobs.filter((o) => o.projectId !== j.projectId).map((o) => realName(o.projectId))
+        made.push(await createExpense({
+          orgId: org.id,
+          projectId: j.projectId,
+          subprojectId: j.projectId === subTarget ? selectedSubprojectId || null : null,
+          vendorName: parsed.vendor_name || 'Unknown vendor',
+          invoiceNumber: parsed.invoice_number || null,
+          invoiceDate: parsed.invoice_date || null,
+          amount: j.amount,
+          note: others.length ? `Split with ${others.join(', ')}` : null,
+          source: 'parsed',
+          userId: user?.id ?? null,
+          lineItems: j.lines,
+        }))
+      }
 
       setSaved(true)
+      setSavedJobs(jobs.length)
       setDupes(null)
       onSaved?.()
     } catch (err: any) {
-      setError(`Save failed: ${err.message}`)
+      // ⛔ All or nothing: a bill half-saved across jobs is worse than none.
+      for (const id of made) await deleteExpense(id).catch(() => {})
+      setError(`Save failed — nothing was saved: ${err.message}`)
     } finally {
       setSaving(false)
     }
@@ -238,6 +279,8 @@ export default function InvoiceParser({
     setDupes(null)
     setSelectedProjectId(fixedProjectId || '')
     setSelectedSubprojectId('')
+    setPieces([])
+    setSavedJobs(0)
   }
 
   // ── Render ──
@@ -312,46 +355,133 @@ export default function InvoiceParser({
             </div>
           </div>
 
-          {/* Line Items Table */}
-          {parsed.line_items?.length > 0 && (
-            <div className="overflow-hidden border border-[#E5E7EB] rounded-xl">
-              <table className="w-full text-sm">
+          {/* Line Items — a job per line; delete; split between jobs */}
+          {byLine && (
+            <div className="overflow-x-auto border border-[#E5E7EB] rounded-xl">
+              <table className="w-full text-sm min-w-[720px]">
                 <thead>
-                  <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB]">
-                    <th className="text-left px-4 py-2 text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">Description</th>
-                    <th className="text-right px-4 py-2 text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">Qty</th>
-                    <th className="text-right px-4 py-2 text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">Unit Price</th>
-                    <th className="text-right px-4 py-2 text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">Total</th>
+                  <tr className="bg-[#F9FAFB] border-b border-[#E5E7EB] text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">
+                    <th className="text-left px-4 py-2">Description</th>
+                    <th className="text-right px-2 py-2 w-[84px]">Qty</th>
+                    <th className="text-right px-2 py-2">Unit price</th>
+                    <th className="text-left px-3 py-2 w-[190px]">Job</th>
+                    <th className="text-right px-3 py-2">Total</th>
+                    <th className="w-[72px]" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F3F4F6]">
-                  {parsed.line_items.map((li, i) => (
-                    <tr key={i}>
-                      <td className="px-4 py-2 text-[#111]">{li.description}</td>
-                      <td className="px-4 py-2 text-right font-mono tabular-nums text-[#6B7280]">{li.quantity}</td>
-                      <td className="px-4 py-2 text-right font-mono tabular-nums text-[#6B7280]">{fmtMoney(li.unit_price)}</td>
-                      <td className="px-4 py-2 text-right font-mono tabular-nums font-medium">{fmtMoney(li.total)}</td>
-                    </tr>
-                  ))}
+                  {pieces.map((p) => {
+                    const li = lines[p.line]
+                    const split = pieces.filter((x) => x.line === p.line).length > 1
+                    return (
+                      <tr key={p.key} className={p.head ? '' : 'bg-[#F8FAFF]'}>
+                        <td className="px-4 py-2 text-[#111]">
+                          {p.head ? li.description : (
+                            <span className="inline-flex items-start gap-1.5 pl-3 text-[#374151]">
+                              <CornerDownRight className="w-3.5 h-3.5 mt-0.5 flex-shrink-0 text-[#2563EB]" />
+                              {li.description}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 text-right">
+                          {split ? (
+                            <input
+                              type="number" min={0} step="any" inputMode="decimal" aria-label="Quantity"
+                              value={p.qty}
+                              onChange={(e) => edit(setPieceQty(pieces, p.key, parseFloat(e.target.value)))}
+                              className="w-[68px] text-right font-mono tabular-nums bg-white border border-[#E5E7EB] rounded-md px-2 py-1 outline-none focus:border-[#2563EB]"
+                            />
+                          ) : (
+                            <span className="font-mono tabular-nums text-[#6B7280]">{p.qty}</span>
+                          )}
+                        </td>
+                        <td className="px-2 py-2 text-right font-mono tabular-nums text-[#6B7280]">{fmtMoney(li.unit_price)}</td>
+                        <td className="px-3 py-2">
+                          <select
+                            aria-label="Job"
+                            value={p.projectId}
+                            onChange={(e) => edit(pieces.map((x) => (x.key === p.key ? { ...x, projectId: e.target.value } : x)))}
+                            className={`w-full text-[13px] bg-white border rounded-md px-2 py-1 outline-none focus:border-[#2563EB] ${p.projectId ? 'border-[#E5E7EB]' : 'border-[#F59E0B]'}`}
+                          >
+                            {!p.projectId && <option value="">Pick a job…</option>}
+                            {fixedProjectId && <option value={fixedProjectId}>This project</option>}
+                            {projects.filter((x) => x.id !== fixedProjectId).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                          </select>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums font-medium">{fmtMoney(pieceTotal(p, lines))}</td>
+                        <td className="pr-3 py-2 text-right whitespace-nowrap">
+                          {p.head && (
+                            <button
+                              onClick={() => edit(splitLine(pieces, p.line))}
+                              disabled={p.qty <= 0}
+                              title="Split this line between jobs"
+                              aria-label="Split between jobs"
+                              className="p-1 text-[#9CA3AF] hover:text-[#2563EB] disabled:opacity-40"
+                            >
+                              <CornerDownRight className="w-4 h-4" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => edit(removePiece(pieces, p.key))}
+                            title={p.head ? 'Delete this line — it won’t be saved to any job' : 'Remove this piece — its quantity goes back to the line above'}
+                            aria-label={p.head ? 'Delete line' : 'Remove piece'}
+                            className="p-1 text-[#9CA3AF] hover:text-[#DC2626]"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {pieces.length === 0 && (
+                    <tr><td colSpan={6} className="px-4 py-4 text-center text-[13px] text-[#9CA3AF]">Every line is deleted — nothing to save.</td></tr>
+                  )}
                 </tbody>
                 <tfoot>
                   <tr className="border-t border-[#E5E7EB] bg-[#F9FAFB]">
-                    <td colSpan={3} className="px-4 py-2 text-right text-xs font-semibold text-[#6B7280] uppercase">Grand Total</td>
-                    <td className="px-4 py-2 text-right font-mono tabular-nums font-semibold text-[#111]">{fmtMoney(parsed.total_amount)}</td>
+                    <td colSpan={4} className="px-4 py-2 text-right text-xs font-semibold text-[#6B7280] uppercase">Grand total</td>
+                    <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold text-[#111]">{fmtMoney(parsed.total_amount)}</td>
+                    <td />
                   </tr>
                 </tfoot>
               </table>
             </div>
           )}
 
-          {/* Assign to Project — hidden when mounted inside one project. */}
+          {/* Where it saves */}
+          {alloc && alloc.jobs.length > 0 && (
+            <div data-testid="saves-to" className="flex items-center gap-2 flex-wrap text-[12.5px]">
+              <span className="text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider mr-1">Saves to</span>
+              {alloc.jobs.map((j) => (
+                <span key={j.projectId} className="px-2.5 py-1 rounded-lg border border-[#E5E7EB] bg-white">
+                  {projectName(j.projectId)} <span className="font-mono tabular-nums font-semibold">{fmtMoney(j.amount)}</span>
+                </span>
+              ))}
+              {(() => {
+                // Only the tax/fees that ride on the lines being saved.
+                const kept = alloc.jobs.reduce((s, j) => s + j.amount - j.lines.reduce((t, l) => t + l.total, 0), 0)
+                return Math.abs(kept) >= 0.01 ? (
+                  <span className="text-[#9CA3AF]">incl. {fmtMoney(Math.abs(kept))} {kept < 0 ? 'discount' : 'tax and fees'}, split by line</span>
+                ) : null
+              })()}
+              {alloc.dropped >= 0.01 && (
+                <span className="text-[#92400E]">· {fmtMoney(alloc.dropped)} deleted, not saved</span>
+              )}
+            </div>
+          )}
+          {alloc && alloc.unassigned > 0 && (
+            <div className="text-[12.5px] text-[#92400E]">Pick a job for {alloc.unassigned === 1 ? 'the last line' : `${alloc.unassigned} lines`} to save.</div>
+          )}
+
+          {/* /pm: one picker sets every line (lines can still differ after). */}
           <div className="grid grid-cols-2 gap-3">
             {!fixedProjectId && (
             <div>
-              <label className="text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">Assign to Project *</label>
+              <label htmlFor="bill-all-lines" className="text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">{byLine ? 'All lines to' : 'Assign to Project *'}</label>
               <select
+                id="bill-all-lines"
                 value={selectedProjectId}
-                onChange={e => { setSelectedProjectId(e.target.value); setDupes(null) }}
+                onChange={e => setAll(e.target.value)}
                 className="mt-1 w-full text-sm bg-white border border-[#E5E7EB] rounded-lg px-3 py-2 outline-none focus:border-[#2563EB] focus:ring-1 focus:ring-[#2563EB]"
               >
                 <option value="">Select project...</option>
@@ -362,7 +492,9 @@ export default function InvoiceParser({
             </div>
             )}
             <div>
-              <label className="text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">Subproject (optional)</label>
+              <label className="text-[10px] font-semibold text-[#9CA3AF] uppercase tracking-wider">
+                Subproject (optional){fixedProjectId && alloc && alloc.jobs.some((j) => j.projectId !== fixedProjectId) ? ' · this project’s lines' : ''}
+              </label>
               <select
                 value={selectedSubprojectId}
                 onChange={e => setSelectedSubprojectId(e.target.value)}
@@ -381,7 +513,7 @@ export default function InvoiceParser({
             <div className="flex items-start gap-2 p-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-xl text-[12.5px] text-[#92400E]">
               <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
               <div>
-                This looks like a bill already on this project:{' '}
+                This looks like a bill already on {alloc && alloc.jobs.length > 1 ? 'one of these jobs' : 'this project'}:{' '}
                 {dupes
                   .slice(0, 2)
                   .map((d) => `${d.vendor_name} ${fmtMoney(d.amount)}${d.invoice_date ? ` (${d.invoice_date})` : ''}`)
@@ -395,7 +527,7 @@ export default function InvoiceParser({
           <div className="flex items-center gap-2 pt-1">
             <button
               onClick={saveInvoice}
-              disabled={!selectedProjectId || saving}
+              disabled={!canSave}
               className="px-5 py-2.5 bg-[#2563EB] text-white text-sm font-medium rounded-xl hover:bg-[#1D4ED8] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {saving ? 'Saving...' : dupes && dupes.length > 0 ? 'Save anyway' : 'Save Invoice'}
@@ -414,7 +546,7 @@ export default function InvoiceParser({
       {saved && (
         <div className="border border-[#BBF7D0] bg-[#F0FDF4] rounded-xl p-6 text-center">
           <Check className="w-8 h-8 text-[#059669] mx-auto mb-2" />
-          <p className="text-sm font-medium text-[#059669]">Invoice saved successfully</p>
+          <p className="text-sm font-medium text-[#059669]">{savedJobs > 1 ? `Saved to ${savedJobs} jobs` : 'Invoice saved'}</p>
           <p className="text-xs text-[#6B7280] mt-1">
             {parsed?.vendor_name} — {fmtMoney(parsed?.total_amount || 0)}
           </p>
