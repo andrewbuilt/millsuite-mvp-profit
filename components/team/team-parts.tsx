@@ -52,7 +52,9 @@ import {
   type PtoReason,
   type PtoPolicy,
   type PtoBand,
+  timeOffWhat,
 } from '@/lib/pto'
+import TimeOffChip from '@/components/team/TimeOffChip'
 
 // Compact per-member PTO balance line + mini bar.
 export function PtoBalanceLine({
@@ -149,9 +151,10 @@ export function PtoSection({
                       {nameById[r.team_member_id] || 'Team member'}
                     </div>
                     <div className="text-[11px] text-[#6B7280]">
-                      {range(r)} · {r.reason}
+                      {range(r)} · {timeOffWhat(r)}
                       {r.notes ? ` · ${r.notes}` : ''}
                     </div>
+                    <TimeOffChip row={r} className="mt-1" />
                   </div>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     <button
@@ -187,13 +190,7 @@ export function PtoSection({
                       {nameById[r.team_member_id] || 'Team member'} · {range(r)}
                     </span>
                     <span className="flex items-center gap-2 flex-shrink-0">
-                      <span
-                        className={
-                          r.status === 'approved' ? 'text-[#065F46]' : 'text-[#991B1B]'
-                        }
-                      >
-                        {r.status}
-                      </span>
+                      <TimeOffChip row={r} />
                       <button
                         onClick={() => onDelete(r)}
                         className="text-[#D1D5DB] hover:text-[#DC2626]"

@@ -37,6 +37,8 @@ export interface TimeOffLite {
   status?: string | null
   /** Hours out per day for a PART day; null/undefined = the whole day. */
   hours?: number | null
+  /** 145: 'wfh' = worked from home — a normal workday, never skipped. */
+  kind?: string | null
 }
 
 /** Is this day one the person wasn't expected in for the WHOLE day? */
@@ -46,7 +48,7 @@ export function isSkippedDay(day: string, memberId: string, overrides: DayOverri
   // (capacity_overrides — the same rows /capacity and Team Reports subtract).
   if (hoursOut(memberId, day, overrides, dailyHours) >= dailyHours) return true
   // Belt and braces: an approved full-day request covering the day.
-  return timeOff.some((r) => r.team_member_id === memberId && r.status === 'approved' && r.hours == null && r.start_date <= day && r.end_date >= day)
+  return timeOff.some((r) => r.team_member_id === memberId && r.status === 'approved' && r.kind !== 'wfh' && r.hours == null && r.start_date <= day && r.end_date >= day)
 }
 
 /** The most recent day before `today` the person was expected to work, or null. */

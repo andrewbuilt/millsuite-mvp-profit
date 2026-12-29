@@ -4,7 +4,7 @@
 // TeamShell — the Team section's header and tabs (2026-11-30 redesign)
 // ============================================================================
 //   Today · Reports · People · Setup · Former employees
-// plus "+ Log a call-out", which any tab (or a person page) can open with
+// plus "+ Log time off / WFH", which any tab (or a person page) can open with
 // useCallOut().open(memberId?).
 // ============================================================================
 
@@ -34,7 +34,7 @@ export default function TeamShell({ children }: { children: React.ReactNode }) {
           <h1 className="text-[28px] font-bold tracking-tight">Team</h1>
           <button onClick={() => setCallOut({ memberId: null })}
             className="h-11 px-4 rounded-lg bg-[#18181B] text-white text-[14px] font-semibold hover:bg-black">
-            + Log a call-out
+            + Log time off / WFH
           </button>
         </div>
         <nav className="flex gap-1 border-b border-[#E4E4E7] mb-6 overflow-x-auto">

@@ -1,17 +1,22 @@
 'use client'
 
 // ============================================================================
-// CallOutModal — "Log a call-out" (2026-11-30 team redesign, migration 139)
+// CallOutModal — "Log time off / WFH" (2026-11-30 redesign; WFH 2026-12-29)
 // ============================================================================
-// A call-out is last-minute or unpaid time off — anything that wasn't
-// requested ahead. A manager logs it; it's approved on the spot and comes off
-// capacity right away. How it's paid can be decided now or later:
-//   Use PTO · Unpaid (goes on the "Tell the accountant" list) · Decide later
+// Two kinds, picked at the top:
+//   Called out        — last-minute or unpaid time off nobody requested ahead.
+//                       Approved on the spot, comes off capacity right away.
+//                       Paid: Use PTO · Unpaid (goes on "Tell the accountant")
+//                       · Decide later.
+//   Working from home — migration 145. They ARE working: paid as normal, no
+//                       PTO spent, nothing off capacity, nothing to settle,
+//                       never on the accountant list. Logged so Reports can
+//                       show which days people work from home.
 // ============================================================================
 
 import { useEffect, useMemo, useState } from 'react'
 import { X } from 'lucide-react'
-import { CALL_OUT_WHY, computeBalance, logCallOut } from '@/lib/pto'
+import { CALL_OUT_WHY, computeBalance, logTimeOff } from '@/lib/pto'
 import { isActiveMember } from '@/lib/team-lifecycle'
 import { useTeamWorkspace } from './TeamWorkspace'
 
@@ -24,6 +29,8 @@ export default function CallOutModal({ memberId, onClose }: { memberId: string |
   const { org, user, team, billable, ptoRequests, ptoPolicy, reloadPto } = useTeamWorkspace()
   const people = useMemo(() => team.filter(isActiveMember).sort((a, b) => (a.name || '').localeCompare(b.name || '')), [team])
   const [who, setWho] = useState(memberId || '')
+  const [kind, setKind] = useState<'call_out' | 'wfh'>('call_out')
+  const wfh = kind === 'wfh'
   const [start, setStart] = useState(localToday())
   const [end, setEnd] = useState(localToday())
   const [partDay, setPartDay] = useState(false)
@@ -46,20 +53,20 @@ export default function CallOutModal({ memberId, onClose }: { memberId: string |
   async function save() {
     setErr(null)
     if (!org?.id || !user?.id) { setErr('Your login isn’t linked to a user record.'); return }
-    if (!member) { setErr('Pick who called out.'); return }
+    if (!member) { setErr(wfh ? 'Pick who worked from home.' : 'Pick who called out.'); return }
     if (!start || !end || end < start) { setErr('Check the days — the last day can’t be before the first.'); return }
     const h = partDay ? Number(hours) : null
-    if (partDay && !(h && h > 0)) { setErr('How many hours were they out?'); return }
+    if (partDay && !(h && h > 0)) { setErr(wfh ? 'How many hours were they at home?' : 'How many hours were they out?'); return }
     setBusy(true)
     try {
-      await logCallOut({
-        orgId: org.id, member, startDate: start, endDate: end, hours: h, why, notes: note,
-        pay, loggedBy: user.id, orgHrsPerWeek: Number(billable?.hrs_per_week) || 40,
+      await logTimeOff({
+        orgId: org.id, member, startDate: start, endDate: end, hours: h, kind, why, notes: note,
+        pay: wfh ? null : pay, loggedBy: user.id, orgHrsPerWeek: Number(billable?.hrs_per_week) || 40,
       })
       await reloadPto()
       onClose()
     } catch (e) {
-      setErr(e instanceof Error ? e.message : 'The call-out didn’t save.')
+      setErr(e instanceof Error ? e.message : 'That didn’t save.')
       setBusy(false)
     }
   }
@@ -75,13 +82,21 @@ export default function CallOutModal({ memberId, onClose }: { memberId: string |
   return (
     <div className="fixed inset-0 z-[90] flex items-start justify-center bg-black/40 px-4 py-10 overflow-y-auto">
       <button aria-label="Close" tabIndex={-1} onClick={onClose} className="absolute inset-0 w-full h-full cursor-default" />
-      <div role="dialog" aria-label="Log a call-out" className="relative w-full max-w-[520px] bg-white rounded-2xl shadow-xl p-6 flex flex-col gap-4">
+      <div role="dialog" aria-label="Log time off / WFH" className="relative w-full max-w-[520px] bg-white rounded-2xl shadow-xl p-6 flex flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-[21px] font-bold text-[#18181B]">Log a call-out</h2>
-            <p className="text-[13px] text-[#52525B] mt-1">Time off nobody requested ahead. Takes them off the schedule.</p>
+            <h2 className="text-[21px] font-bold text-[#18181B]">Log time off / WFH</h2>
+            <p className="text-[13px] text-[#52525B] mt-1">{wfh ? 'They’re working, just not in the shop. Paid as normal — no PTO used, stays on the schedule.' : 'Time off nobody requested ahead. Takes them off the schedule.'}</p>
           </div>
           <button onClick={onClose} aria-label="Close" className="w-9 h-9 rounded-lg bg-[#F4F4F5] text-[#52525B] flex items-center justify-center"><X className="w-4 h-4" /></button>
+        </div>
+
+        <div>
+          <div className="text-[13px] font-medium mb-1.5">What happened</div>
+          <div className="grid grid-cols-2 gap-1 bg-[#F4F4F5] p-1 rounded-xl">
+            <button onClick={() => setKind('call_out')} aria-pressed={!wfh} className={seg(!wfh)}>Called out</button>
+            <button onClick={() => setKind('wfh')} aria-pressed={wfh} className={seg(wfh)}>Working from home</button>
+          </div>
         </div>
 
         <div>
@@ -111,27 +126,29 @@ export default function CallOutModal({ memberId, onClose }: { memberId: string |
           </div>
           {partDay && (
             <div className="flex items-center gap-2 mt-2">
-              <label htmlFor="co-h" className="text-[13px]">Hours out each day</label>
+              <label htmlFor="co-h" className="text-[13px]">{wfh ? 'Hours at home each day' : 'Hours out each day'}</label>
               <input id="co-h" type="number" min={0.5} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)} className="w-20 h-10 border border-[#D4D4D8] rounded-lg px-2 text-right text-[14px]" />
             </div>
           )}
         </div>
 
         <div>
-          <div className="text-[13px] font-medium mb-1.5">Why</div>
-          <div className="flex flex-wrap gap-1.5">
-            {CALL_OUT_WHY.map((w) => (
-              <button key={w} onClick={() => setWhy(w)}
-                className={`h-9 px-3 rounded-full text-[13px] font-medium border ${why === w ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white text-[#18181B] border-[#E4E4E7]'}`}>
-                {w}
-              </button>
-            ))}
-          </div>
+          <div className="text-[13px] font-medium mb-1.5">{wfh ? 'Note' : 'Why'}</div>
+          {!wfh && (
+            <div className="flex flex-wrap gap-1.5">
+              {CALL_OUT_WHY.map((w) => (
+                <button key={w} onClick={() => setWhy(w)}
+                  className={`h-9 px-3 rounded-full text-[13px] font-medium border ${why === w ? 'bg-[#18181B] text-white border-[#18181B]' : 'bg-white text-[#18181B] border-[#E4E4E7]'}`}>
+                  {w}
+                </button>
+              ))}
+            </div>
+          )}
           <label htmlFor="co-note" className="sr-only">Note</label>
           <input id="co-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note (optional)" className="mt-2 w-full h-10 border border-[#D4D4D8] rounded-lg px-3 text-[14px]" />
         </div>
 
-        <div>
+        {!wfh && <div>
           <div className="text-[13px] font-medium mb-1.5">How is it paid?</div>
           <div className="flex flex-col gap-1.5">
             {payOptions.map((o) => {
@@ -145,12 +162,12 @@ export default function CallOutModal({ memberId, onClose }: { memberId: string |
               )
             })}
           </div>
-        </div>
+        </div>}
 
         {err && <div className="text-[13px] text-[#B91C1C]">{err}</div>}
         <div className="flex gap-2.5">
           <button disabled={busy} onClick={() => void save()} className="flex-1 h-11 rounded-xl bg-[#18181B] text-white font-semibold text-[15px] disabled:opacity-50">
-            {busy ? 'Saving…' : 'Save call-out'}
+            {busy ? 'Saving…' : wfh ? 'Save WFH' : 'Save call-out'}
           </button>
           <button onClick={onClose} className="h-11 px-4 rounded-xl border border-[#E4E4E7] bg-white font-medium">Cancel</button>
         </div>

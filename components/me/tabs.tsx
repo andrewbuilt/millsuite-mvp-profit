@@ -129,7 +129,9 @@ export function WeekTab({
     }
     return m
   }, [entries])
-  const myPto = ptoRequests.filter((r) => r.team_member_id === meId && r.status !== 'denied')
+  // 145: a WFH day is a normal workday — it gets a tag, the jobs still show.
+  const myPto = ptoRequests.filter((r) => r.team_member_id === meId && r.status !== 'denied' && r.kind !== 'wfh')
+  const myWfh = ptoRequests.filter((r) => r.team_member_id === meId && r.status === 'approved' && r.kind === 'wfh')
 
   function isPto(iso: string) {
     return myPto.find((r) => iso >= r.start_date && iso <= r.end_date)
@@ -150,6 +152,9 @@ export function WeekTab({
                 {logged > 0 ? fmtActualHours(logged) : '—'}
               </span>
             </div>
+            {!pto && myWfh.some((r) => iso >= r.start_date && iso <= r.end_date) && (
+              <div className="text-[11px] text-[#1E40AF] bg-[#DBEAFE] rounded px-2 py-1 inline-block mb-1">Working from home</div>
+            )}
             {pto ? (
               <div className="text-[11px] text-[#B45309] bg-[#FEF3C7] rounded px-2 py-1 inline-block">
                 {pto.status === 'approved' ? 'PTO' : 'PTO (pending)'} · {pto.reason}
@@ -306,7 +311,7 @@ export function PtoTab({
             My requests
           </div>
           <div className="space-y-1.5">
-            {requests.map((r) => (
+            {requests.filter((r) => r.kind !== 'wfh').map((r) => (
               <div
                 key={r.id}
                 className="flex items-center justify-between rounded-xl border border-[#E5E7EB] bg-white px-3 py-2"

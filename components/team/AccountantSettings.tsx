@@ -42,13 +42,13 @@ export default function AccountantSettings() {
   return (
     <div className="bg-white border border-[#E4E4E7] rounded-xl p-5">
       <h2 className="text-[14px] font-semibold">Accountant &amp; pay period</h2>
-      <p className="text-[12px] text-[#71717A] mt-1 mb-3">Unpaid time off is emailed here from Today → “Tell the accountant”. Nothing is sent automatically.</p>
+      <p className="text-[12px] text-[#71717A] mt-1 mb-3">Unpaid time off is listed on Today → “Tell the accountant”, grouped by pay period. You copy it and paste it to your accountant — nothing is sent from here.</p>
       {ready === false ? (
         <div className="text-[13px] text-[#92400E]">Needs migration 139 on this database.</div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div className="sm:col-span-3">
-            <label htmlFor="acct-email" className="block text-[12px] text-[#52525B] mb-1">Accountant’s email</label>
+            <label htmlFor="acct-email" className="block text-[12px] text-[#52525B] mb-1">Accountant’s email (for your reference)</label>
             <input id="acct-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} onBlur={() => void save({ accountant_email: email.trim() || null })} placeholder="accountant@example.com" className={`${input} w-full`} />
           </div>
           <div>

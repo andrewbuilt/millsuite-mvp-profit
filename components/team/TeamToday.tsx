@@ -8,6 +8,9 @@
 // time-off requests, crew time edits, reviews coming up.
 // Every write is an existing one: approvePtoRequest / denyPtoRequest (lib/pto,
 // with 139's pay), setTimeOffPay, markAccountantSent, CrewEdits, ClockOutFix.
+// 2026-12-29: a time-off row's state is ONE chip (TimeOffChip → lib/pto
+// rowStatus). The accountant list is copied as plain text (no mailto) and each
+// row has its own Sent; "Mark all sent" marks what's listed, nothing else.
 // A clock left running (isRunaway: open from an earlier day or > 12h) is pulled
 // out of "On the clock now" and flagged at the top with a one-step clock-out.
 // 140: the worker sees the same card on /me; each side presses its own Got it
@@ -23,9 +26,10 @@ import { isActiveMember } from '@/lib/team-lifecycle'
 import { memberDailyHours } from '@/lib/shop-rate-setup'
 import CrewEdits from '@/components/time/CrewEdits'
 import {
-  accountantEmail, accountantList, approvePtoRequest, markAccountantSent, setTimeOffPay,
+  accountantList, accountantText, approvePtoRequest, markAccountantSent, setTimeOffPay,
   undecidedCallOuts, computeBalance, type PtoRequest,
 } from '@/lib/pto'
+import TimeOffChip from '@/components/team/TimeOffChip'
 import { errorText } from '@/lib/error-text'
 import { useTeamWorkspace } from '@/components/team/TeamWorkspace'
 import { UpcomingReviewsSection } from '@/components/team/TeamSections'
@@ -68,7 +72,8 @@ export default function TeamToday() {
   const [overrides, setOverrides] = useState<Override[]>([])
   const [projectNames, setProjectNames] = useState<Record<string, string>>({})
   const [depts, setDepts] = useState<Record<string, string>>({})
-  const [orgInfo, setOrgInfo] = useState<{ name: string; accountant_email: string | null } | null>(null)
+  const [orgInfo, setOrgInfo] = useState<{ name: string; anchor: string | null; days: number | null } | null>(null)
+  const [copied, setCopied] = useState<'ok' | 'manual' | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [refresh, setRefresh] = useState(0)
 
@@ -81,7 +86,7 @@ export default function TeamToday() {
       supabase.from('capacity_overrides').select('team_member_id, reason, hours_reduction, is_full_day')
         .eq('org_id', org.id).eq('override_date', today),
       supabase.from('departments').select('id, name').eq('org_id', org.id),
-      supabase.from('orgs').select('name, accountant_email').eq('id', org.id).maybeSingle(),
+      supabase.from('orgs').select('name, pay_period_anchor, pay_period_days').eq('id', org.id).maybeSingle(),
     ])
     const list = (es || []) as OpenEntry[]
     setEntries(list)
@@ -89,13 +94,13 @@ export default function TeamToday() {
     setRunawayRows(await loadRunawayRows(org.id).catch(() => list.filter((e) => isRunaway(e) && e.started_at) as RunawayRow[]))
     setOverrides((ov || []) as Override[])
     setDepts(Object.fromEntries(((ds || []) as Array<{ id: string; name: string }>).map((d) => [d.id, d.name])))
-    // Pre-139 the accountant column isn't there yet: fall back to the name.
+    // Pre-139 the pay-period columns aren't there yet: fall back to the name.
     if (orgRes.error) {
       const { data: o } = await supabase.from('orgs').select('name').eq('id', org.id).maybeSingle()
-      setOrgInfo({ name: (o as { name?: string } | null)?.name || 'Our shop', accountant_email: null })
+      setOrgInfo({ name: (o as { name?: string } | null)?.name || 'Our shop', anchor: null, days: null })
     } else {
-      const o = orgRes.data as { name?: string; accountant_email?: string | null } | null
-      setOrgInfo({ name: o?.name || 'Our shop', accountant_email: o?.accountant_email ?? null })
+      const o = orgRes.data as { name?: string; pay_period_anchor?: string | null; pay_period_days?: number | null } | null
+      setOrgInfo({ name: o?.name || 'Our shop', anchor: o?.pay_period_anchor ?? null, days: o?.pay_period_days ?? null })
     }
     // Every project's name: the crew-edit list can point at any job.
     const { data: ps } = await supabase.from('projects').select('id, name').eq('org_id', org.id)
@@ -155,14 +160,27 @@ export default function TeamToday() {
     // Plain approve sends no pay value, so it still works before migration 139.
     void act(req.id, () => approvePtoRequest(req, user.id, member, hrs, pay === 'unpaid' ? 'unpaid' : undefined))
   }
-  const mailto = accountantEmail({
-    to: orgInfo?.accountant_email ?? null,
+  const acctText = accountantText({
     orgName: orgInfo?.name || 'Our shop',
+    payPeriodAnchor: orgInfo?.anchor ?? null,
+    payPeriodDays: orgInfo?.days ?? null,
     rows: toAccountant.map((r) => {
       const m = team.find((x) => x.id === r.team_member_id)
       return { name: m?.name || 'Former team member', start_date: r.start_date, end_date: r.end_date, hours: r.hours ?? null, why: r.why ?? r.reason, dailyHours: m ? memberDailyHours(m, hrs) : hrs / 5 }
     }),
   })
+  async function copyForAccountant() {
+    try {
+      await navigator.clipboard.writeText(acctText)
+      setCopied('ok')
+      setTimeout(() => setCopied((c) => (c === 'ok' ? null : c)), 2500)
+    } catch {
+      // The browser refused the clipboard: show the text to copy by hand.
+      setCopied('manual')
+    }
+  }
+  // Who has a WFH day logged for today (they're working — not "out").
+  const wfhToday = useMemo(() => new Set(ptoRequests.filter((r) => r.kind === 'wfh' && r.status === 'approved' && r.start_date <= today && r.end_date >= today).map((r) => r.team_member_id)), [ptoRequests, today])
 
   const weekRows = active.filter((m) => m.billable !== false).sort((a, b) => (a.name || '').localeCompare(b.name || ''))
 
@@ -207,7 +225,6 @@ export default function TeamToday() {
             <section className={`${card} overflow-hidden`}>
               <h2 className="px-5 py-4 text-[16px] font-semibold border-b border-[#F4F4F5]">Out today</h2>
               {outToday.map((o) => {
-                const co = o.req?.kind === 'call_out'
                 return (
                   <div key={o.id} className="flex items-center gap-3 px-5 py-3.5 border-t border-[#F4F4F5] first:border-t-0 flex-wrap">
                     <div className="flex-[1_1_200px] min-w-0">
@@ -216,9 +233,8 @@ export default function TeamToday() {
                         {o.req ? fmtRange(o.req) : 'Today'}{o.partHours ? ` · ${fmtH(o.partHours)} out` : ' · all day'}{o.req?.why ? ` · ${o.req.why}` : ''}
                       </div>
                     </div>
-                    <span className={`text-[12px] font-semibold px-2 py-0.5 rounded-md ${co ? 'bg-[#FFEDD5] text-[#9A3412]' : 'bg-[#DCFCE7] text-[#166534]'}`}>{co ? 'Call-out' : o.label}</span>
-                    {o.req?.pay === 'unpaid' && <span className="text-[12px] font-semibold px-2 py-0.5 rounded-md bg-[#F4F4F5] text-[#52525B]">Unpaid</span>}
-                    {co && !o.req?.pay && <span className="text-[12px] font-semibold px-2 py-0.5 rounded-md bg-[#FEF3C7] text-[#854D0E]">PTO or unpaid? Not decided</span>}
+                    {/* One chip. A day added by hand on Setup has no request row — it shows its own label. */}
+                    {o.req ? <TimeOffChip row={o.req} /> : <span className="text-[12px] font-semibold px-2 py-0.5 rounded-md bg-[#F4F4F5] text-[#52525B]">{o.label}</span>}
                   </div>
                 )
               })}
@@ -232,9 +248,9 @@ export default function TeamToday() {
                 <div key={m.id} className="flex items-center gap-3 px-5 py-3.5 border-t border-[#F4F4F5] first:border-t-0 flex-wrap">
                   <div className="flex-[1_1_200px] min-w-0">
                     <Link href={`/team/people/${m.id}`} className="font-semibold hover:underline">{m.name}</Link>
-                    <div className="text-[13px] text-[#52525B] mt-0.5">Nothing tracked today</div>
+                    <div className="text-[13px] text-[#52525B] mt-0.5">{wfhToday.has(m.id) ? 'Working from home today · nothing tracked yet' : 'Nothing tracked today'}</div>
                   </div>
-                  <button onClick={() => callOut.open(m.id)} className={btnPlain}>Log a call-out</button>
+                  <button onClick={() => callOut.open(m.id)} className={btnPlain}>Log time off / WFH</button>
                 </div>
               ))}
             </section>
@@ -292,6 +308,7 @@ export default function TeamToday() {
                 return (
                   <div key={r.id} className="py-2.5 border-t border-[#F4F4F5] first:border-t-0">
                     <div className="text-[14px]">{nameOf(r.team_member_id)} · {fmtRange(r)}{r.hours ? ` · ${fmtH(Number(r.hours))}` : ''}{r.why ? ` · ${r.why.toLowerCase()}` : ''}</div>
+                    <TimeOffChip row={r} className="mt-1" />
                     {bal && <div className="text-[13px] text-[#52525B] mt-0.5">Has {Math.round(bal.remaining * 10) / 10} PTO days left</div>}
                     <div className="flex gap-2 mt-2">
                       <button disabled={busy === r.id} onClick={() => void act(r.id, () => setTimeOffPay(r, 'pto'))} className={btnGreen}>Use PTO</button>
@@ -308,18 +325,27 @@ export default function TeamToday() {
               <div className="font-semibold">Tell the accountant</div>
               <div className="text-[13px] text-[#52525B] mt-1 mb-2">Unpaid time off to take out of their hours</div>
               {toAccountant.map((r) => (
-                <div key={r.id} className="flex justify-between gap-2 py-2 border-t border-[#F4F4F5] text-[14px]">
-                  <span>{nameOf(r.team_member_id)} · {fmtRange(r)}</span>
-                  <span className="text-[#52525B]">{r.hours ? fmtH(Number(r.hours)) : 'all day'}{r.why ? ` · ${r.why.toLowerCase()}` : ''}</span>
+                <div key={r.id} className="flex items-center gap-2 py-2 border-t border-[#F4F4F5] text-[14px]">
+                  <div className="flex-1 min-w-0">
+                    <div>{nameOf(r.team_member_id)} · {fmtRange(r)}</div>
+                    <div className="text-[13px] text-[#52525B]">{r.hours ? fmtH(Number(r.hours)) : 'all day'}{r.why ? ` · ${r.why.toLowerCase()}` : ''}</div>
+                    <TimeOffChip row={r} className="mt-1" />
+                  </div>
+                  {/* This row only — the rest stay on the list. */}
+                  <button disabled={busy === r.id || busy === 'acct'} onClick={() => void act(r.id, () => markAccountantSent([r.id]))} className={btnPlain} aria-label={`Mark ${nameOf(r.team_member_id)} ${fmtRange(r)} as sent`}>✓ Sent</button>
                 </div>
               ))}
-              {!orgInfo?.accountant_email && (
-                <div className="text-[12px] text-[#92400E] mt-2">No accountant email yet — add it on <Link href="/team/setup" className="underline">Setup</Link>.</div>
-              )}
-              <div className="flex gap-2 mt-3 flex-wrap">
-                <a href={mailto} className="h-9 px-3 rounded-lg bg-[#18181B] text-white text-[13px] font-semibold inline-flex items-center">Email accountant</a>
-                <button disabled={busy === 'acct'} onClick={() => void act('acct', () => markAccountantSent(toAccountant.map((r) => r.id)))} className={btnPlain}>Mark as sent</button>
+              <div className="flex gap-2 mt-3 flex-wrap items-center">
+                <button onClick={() => void copyForAccountant()} className="h-9 px-3 rounded-lg bg-[#18181B] text-white text-[13px] font-semibold">{copied === 'ok' ? 'Copied ✓' : 'Copy for accountant'}</button>
+                <button disabled={busy === 'acct'} onClick={() => void act('acct', () => markAccountantSent(toAccountant.map((r) => r.id)))} className={btnPlain}>Mark all sent</button>
               </div>
+              <div className="text-[12px] text-[#71717A] mt-2">Copy, paste it to your accountant, then mark what you sent.</div>
+              {copied === 'manual' && (
+                <div className="mt-2">
+                  <label htmlFor="acct-text" className="block text-[12px] text-[#92400E] mb-1">Your browser blocked the copy — select this and copy it:</label>
+                  <textarea id="acct-text" readOnly value={acctText} rows={Math.min(12, acctText.split('\n').length + 1)} onFocus={(e) => e.currentTarget.select()} className="w-full border border-[#D4D4D8] rounded-lg p-2 text-[12px] font-mono" />
+                </div>
+              )}
             </section>
           )}
 
@@ -328,7 +354,8 @@ export default function TeamToday() {
               <div className="font-semibold mb-1">Time-off requests · {pendingPto.length}</div>
               {pendingPto.map((r) => (
                 <div key={r.id} className="py-2.5 border-t border-[#F4F4F5] first:border-t-0">
-                  <div className="text-[14px]">{nameOf(r.team_member_id)} · {fmtRange(r)} · {r.reason}</div>
+                  <div className="text-[14px]">{nameOf(r.team_member_id)} · {fmtRange(r)}{r.reason && r.reason !== 'PTO' ? ` · ${r.reason.toLowerCase()}` : ''}</div>
+                  <TimeOffChip row={r} className="mt-1" />
                   {r.notes && <div className="text-[12px] text-[#71717A] truncate">{r.notes}</div>}
                   <div className="flex gap-2 mt-2 flex-wrap">
                     <button disabled={busy === r.id} onClick={() => approve(r, 'pto')} className={btnGreen}>Approve</button>

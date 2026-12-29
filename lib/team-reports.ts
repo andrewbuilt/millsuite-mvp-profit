@@ -279,14 +279,16 @@ export function afterLongWeekend(day: string, holidays: Set<string>): boolean {
   return n >= 3
 }
 
-export function callOutStats(rows: CallOutLite[], holidays: Set<string>, from: string, to: string) {
+/** Counts for one kind of row over a range. Call-outs by default; pass 'wfh'
+ *  for the work-from-home section (same weekday + per-person breakdown). */
+export function callOutStats(rows: CallOutLite[], holidays: Set<string>, from: string, to: string, kind: 'call_out' | 'wfh' = 'call_out') {
   const byWeekday = [0, 0, 0, 0, 0] // Mon..Fri — call-out DAYS
   const byPerson = new Map<string, { total: number; unpaid: number }>()
   let total = 0
   let unpaid = 0
   let afterLong = 0
   for (const r of rows) {
-    if (r.kind !== 'call_out' || (r.status && r.status !== 'approved')) continue
+    if (r.kind !== kind || (r.status && r.status !== 'approved')) continue
     if (r.end_date < from || r.start_date > to) continue
     total++
     if (r.pay === 'unpaid') unpaid++

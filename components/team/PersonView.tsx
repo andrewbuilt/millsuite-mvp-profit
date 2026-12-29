@@ -8,7 +8,8 @@
 //               went (any week or custom dates); tracked vs available by week
 //   Time      — every clock-in for a week; add time by hand, fix or delete
 //               an entry (what /time used to do, for one person)
-//   Time off  — balance, requests + call-outs with how each was paid
+//   Time off  — balance; every request / call-out / WFH day with ONE status
+//               chip; add past time off
 //   Reviews   — components/team/ReviewsAndNotes (unchanged)
 //   Settings  — everything the old team card held (TeamSections.MemberSettings)
 // ============================================================================
@@ -20,7 +21,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { triggerPhaseAdvance, triggerProjectRollup } from '@/lib/phase-client'
 import { listReviews } from '@/lib/employee-reviews'
-import { computeBalance, setTimeOffPay, type PtoRequest } from '@/lib/pto'
+import {
+  CALL_OUT_WHY, computeBalance, countWeekdays, logTimeOff, overlappingTimeOff, rowStatus, setTimeOffPay, timeOffWhat,
+  type PtoReason, type PtoRequest, type TimeOffKind,
+} from '@/lib/pto'
+import TimeOffChip from './TimeOffChip'
 import { errorText } from '@/lib/error-text'
 import type { TeamMember } from '@/lib/shop-rate-setup'
 import {
@@ -390,24 +395,22 @@ function TimeTab({ member }: { member: TeamMember }) {
 }
 
 // ── Time off ────────────────────────────────────────────────────────────────
+// One chip per row (TimeOffChip → lib/pto rowStatus). Use PTO / Unpaid show
+// only while a call-out is undecided. "Add past time off" backfills a missed
+// day through the same lib/pto logTimeOff insert the call-out modal uses.
 
 function TimeOffTab({ member }: { member: TeamMember }) {
-  const { ptoRequests, ptoPolicy, todayISO, reloadPto, removeRequest } = useTeamWorkspace()
+  const { ptoRequests, ptoPolicy, todayISO, reloadPto, removeRequest, callerRole } = useTeamWorkspace()
   const callOut = useCallOut()
   const [err, setErr] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
   const rows = useMemo(() => ptoRequests.filter((r) => r.team_member_id === member.id).sort((a, b) => b.start_date.localeCompare(a.start_date)), [ptoRequests, member.id])
   const bal = ptoPolicy ? computeBalance(member, ptoPolicy, ptoRequests, todayISO) : null
   const range = (r: PtoRequest) => (r.start_date === r.end_date ? fmtDay(r.start_date) : `${fmtShort(r.start_date)} – ${fmtShort(r.end_date)}`)
+  const isManager = callerRole !== 'member'
   async function pay(r: PtoRequest, p: 'pto' | 'unpaid') {
     setErr(null)
     try { await setTimeOffPay(r, p); await reloadPto() } catch (e) { setErr(errorText(e, 'That didn’t save.')) }
-  }
-  const payLine = (r: PtoRequest) => {
-    if (r.status === 'pending') return 'Waiting on approval'
-    if (r.status === 'denied') return 'Denied'
-    if (r.pay === 'unpaid') return r.accountant_sent_at ? `Unpaid · accountant told ${fmtShort(r.accountant_sent_at.slice(0, 10))}` : 'Unpaid · accountant not told yet'
-    if (r.kind === 'call_out' && !r.pay) return 'Not decided'
-    return 'Paid (PTO)'
   }
   return (
     <section className={`${card} overflow-hidden`}>
@@ -415,21 +418,24 @@ function TimeOffTab({ member }: { member: TeamMember }) {
         <h2 className="text-[16px] font-semibold">
           Time off{bal ? ` · ${Math.round(bal.remaining * 10) / 10} of ${bal.allowed} PTO days left` : ''}{bal && bal.pending > 0 ? ` · ${bal.pending} pending` : ''}
         </h2>
-        <button onClick={() => callOut.open(member.id)} className="h-10 px-3.5 rounded-lg bg-[#18181B] text-white text-[14px] font-semibold">Log a call-out</button>
+        <div className="flex gap-2 flex-wrap">
+          {isManager && <button onClick={() => setAdding((v) => !v)} aria-expanded={adding} className="h-10 px-3.5 rounded-lg border border-[#E4E4E7] bg-white text-[14px] font-semibold">Add past time off</button>}
+          <button onClick={() => callOut.open(member.id)} className="h-10 px-3.5 rounded-lg bg-[#18181B] text-white text-[14px] font-semibold">Log time off / WFH</button>
+        </div>
       </div>
+      {adding && isManager && <AddPastTimeOff member={member} onDone={() => setAdding(false)} />}
       {err && <div className="px-5 py-2 text-[13px] text-[#B91C1C] bg-[#FEF2F2]">{err}</div>}
       {rows.length === 0 && <div className="px-5 py-6 text-[13px] text-[#71717A]">No time off yet. Planned time off is requested from the app, or added on Setup → Holidays &amp; PTO.</div>}
       {rows.map((r) => {
-        const co = r.kind === 'call_out'
+        const st = rowStatus(r)
         return (
-          <div key={r.id} className="grid grid-cols-[150px_minmax(0,1fr)_90px_minmax(0,220px)_auto] gap-2.5 px-5 py-3 border-t border-[#F4F4F5] items-center text-[13px]">
-            <span>{range(r)}{r.hours ? ` · ${fmtH(Number(r.hours))}` : ''}</span>
-            <span className="text-[#52525B] truncate">{co ? `Called out${r.why ? ` · ${r.why.toLowerCase()}` : ''}` : `Requested · ${r.reason}`}{r.notes ? ` · ${r.notes}` : ''}</span>
-            <span className={`justify-self-start text-[12px] font-semibold px-2 py-0.5 rounded-md ${co ? 'bg-[#FFEDD5] text-[#9A3412]' : 'bg-[#DCFCE7] text-[#166534]'}`}>{co ? 'Call-out' : 'PTO'}</span>
-            <span className="text-[#52525B]">{payLine(r)}</span>
-            <span className="flex gap-1.5 justify-end">
-              {r.status === 'approved' && r.pay !== 'pto' && <button onClick={() => void pay(r, 'pto')} className="h-8 px-2.5 rounded-lg border border-[#16A34A] text-[#15803D] text-[12px] font-semibold">Use PTO</button>}
-              {r.status === 'approved' && r.pay !== 'unpaid' && <button onClick={() => void pay(r, 'unpaid')} className="h-8 px-2.5 rounded-lg border border-[#E4E4E7] text-[12px]">Unpaid</button>}
+          <div key={r.id} className="flex items-center gap-x-3 gap-y-1.5 px-5 py-3 border-t border-[#F4F4F5] text-[13px] flex-wrap">
+            <span className="w-[150px] flex-none">{range(r)}{r.hours ? ` · ${fmtH(Number(r.hours))}` : ''}</span>
+            <span className="flex-[1_1_160px] min-w-0 text-[#52525B] truncate">{timeOffWhat(r)}{r.notes ? ` · ${r.notes}` : ''}</span>
+            <TimeOffChip row={r} />
+            <span className="flex gap-1.5 justify-end ml-auto">
+              {st.settle && <button onClick={() => void pay(r, 'pto')} className="h-8 px-2.5 rounded-lg border border-[#16A34A] text-[#15803D] text-[12px] font-semibold">Use PTO</button>}
+              {st.settle && <button onClick={() => void pay(r, 'unpaid')} className="h-8 px-2.5 rounded-lg border border-[#E4E4E7] text-[12px]">Unpaid</button>}
               <button onClick={() => void removeRequest(r)} className="h-8 px-2.5 rounded-lg border border-[#E4E4E7] text-[12px] text-[#B91C1C]">Delete</button>
             </span>
           </div>
@@ -439,5 +445,118 @@ function TimeOffTab({ member }: { member: TeamMember }) {
         See every request and the time-off policy on <Link href="/team/setup" className="underline">Setup</Link>.
       </div>
     </section>
+  )
+}
+
+// "Add past time off" — a day (or range) that was missed at the time. Saved
+// approved, on past dates only; everything but WFH also writes the capacity
+// rows so Reports' history is right. Refuses days the person already has.
+function AddPastTimeOff({ member, onDone }: { member: TeamMember; onDone: () => void }) {
+  const { org, user, billable, ptoRequests, reloadPto } = useTeamWorkspace()
+  const today = keyOf(new Date())
+  const yesterday = addDays(today, -1)
+  const [start, setStart] = useState(yesterday)
+  const [end, setEnd] = useState(yesterday)
+  const [partDay, setPartDay] = useState(false)
+  const [hours, setHours] = useState('4')
+  const [kind, setKind] = useState<TimeOffKind>('call_out')
+  const [pay, setPay] = useState<'pto' | 'unpaid' | 'later'>('pto')
+  const [why, setWhy] = useState<string>('Sick')
+  const [reason, setReason] = useState<PtoReason>('PTO')
+  const [note, setNote] = useState('')
+  const [told, setTold] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const wfh = kind === 'wfh'
+  // A request has no "undecided" — no pay value already means paid from PTO.
+  const payValue: 'pto' | 'unpaid' | null = wfh ? null : pay === 'later' ? (kind === 'call_out' ? null : 'pto') : pay
+
+  async function save() {
+    setErr(null)
+    if (!org?.id || !user?.id) { setErr('Your login isn’t linked to a user record.'); return }
+    if (!start || !end || end < start) { setErr('Check the days — the last day can’t be before the first.'); return }
+    if (end > today) { setErr('This is for days that already happened. For today or later use “Log time off / WFH”, or a time-off request.'); return }
+    if (countWeekdays(start, end) === 0) { setErr('Those days are a weekend — nothing to add.'); return }
+    const h = partDay ? Number(hours) : null
+    if (partDay && !(h && h > 0)) { setErr('How many hours each day?'); return }
+    const clash = overlappingTimeOff(ptoRequests, member.id, start, end)
+    if (clash.length) {
+      const c = clash[0]
+      setErr(`${member.name || 'They'} already ${clash.length === 1 ? 'has a row' : `have ${clash.length} rows`} on those days (${c.start_date === c.end_date ? fmtShort(c.start_date) : `${fmtShort(c.start_date)} – ${fmtShort(c.end_date)}`}). Delete it first, or pick other days.`)
+      return
+    }
+    setBusy(true)
+    try {
+      await logTimeOff({
+        orgId: org.id, member, startDate: start, endDate: end, hours: h, kind, pay: payValue,
+        why: kind === 'call_out' ? why : null, reason, notes: note,
+        loggedBy: user.id, orgHrsPerWeek: Number(billable?.hrs_per_week) || 40,
+        accountantTold: payValue === 'unpaid' && told,
+      })
+      await reloadPto()
+      onDone()
+    } catch (e) {
+      setErr(errorText(e, 'That didn’t save.'))
+      setBusy(false)
+    }
+  }
+
+  const input = 'h-10 border border-[#D4D4D8] rounded-lg px-2.5 text-[14px] bg-white'
+  const lbl = 'block text-[12px] text-[#52525B] mb-1'
+  const payChoices: Array<{ v: 'pto' | 'unpaid' | 'later'; label: string }> = [
+    { v: 'pto', label: 'PTO' }, { v: 'unpaid', label: 'Unpaid' },
+    ...(kind === 'call_out' ? [{ v: 'later' as const, label: 'Decide later' }] : []),
+  ]
+  return (
+    <div className="px-5 py-4 border-b border-[#F4F4F5] bg-[#FAFAFA]">
+      <div className="text-[14px] font-semibold mb-3">Add past time off for {member.name || 'this person'}</div>
+      <div className="flex gap-3 flex-wrap items-end">
+        <div><label htmlFor="pt-start" className={lbl}>First day</label>
+          <input id="pt-start" type="date" max={today} value={start} onChange={(e) => { setStart(e.target.value); if (end < e.target.value) setEnd(e.target.value) }} className={input} /></div>
+        <div><label htmlFor="pt-end" className={lbl}>Last day</label>
+          <input id="pt-end" type="date" min={start} max={today} value={end} onChange={(e) => setEnd(e.target.value)} className={input} /></div>
+        <div><label htmlFor="pt-len" className={lbl}>How long</label>
+          <select id="pt-len" value={partDay ? 'part' : 'all'} onChange={(e) => setPartDay(e.target.value === 'part')} className={input}>
+            <option value="all">All day</option><option value="part">Part of the day</option>
+          </select></div>
+        {partDay && <div><label htmlFor="pt-h" className={lbl}>Hours each day</label>
+          <input id="pt-h" type="number" min={0.5} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)} className={`${input} w-24 text-right`} /></div>}
+        <div><label htmlFor="pt-kind" className={lbl}>What it was</label>
+          <select id="pt-kind" value={kind} onChange={(e) => { const k = e.target.value as TimeOffKind; setKind(k); if (k !== 'call_out' && pay === 'later') setPay('pto') }} className={input}>
+            <option value="call_out">Called out</option><option value="request">Requested</option><option value="wfh">Working from home</option>
+          </select></div>
+        {!wfh && <div><label htmlFor="pt-pay" className={lbl}>Paid as</label>
+          <select id="pt-pay" value={pay} onChange={(e) => setPay(e.target.value as 'pto' | 'unpaid' | 'later')} className={input}>
+            {payChoices.map((c) => <option key={c.v} value={c.v}>{c.label}</option>)}
+          </select></div>}
+        {kind === 'call_out' && <div><label htmlFor="pt-why" className={lbl}>Reason</label>
+          <select id="pt-why" value={why} onChange={(e) => setWhy(e.target.value)} className={input}>
+            {CALL_OUT_WHY.map((w) => <option key={w} value={w}>{w}</option>)}
+          </select></div>}
+        {kind === 'request' && <div><label htmlFor="pt-reason" className={lbl}>Reason</label>
+          <select id="pt-reason" value={reason} onChange={(e) => setReason(e.target.value as PtoReason)} className={input}>
+            {(['PTO', 'Sick', 'Personal', 'Other'] as PtoReason[]).map((r) => <option key={r} value={r}>{r}</option>)}
+          </select></div>}
+        <div className="flex-[1_1_200px] min-w-0"><label htmlFor="pt-note" className={lbl}>Note (optional)</label>
+          <input id="pt-note" value={note} onChange={(e) => setNote(e.target.value)} className={`${input} w-full`} /></div>
+      </div>
+      {!wfh && pay === 'unpaid' && (
+        <label className="flex items-center gap-2 mt-3 text-[13px]">
+          <input type="checkbox" checked={told} onChange={(e) => setTold(e.target.checked)} className="w-4 h-4" />
+          The accountant was already told (keeps it off “Tell the accountant”)
+        </label>
+      )}
+      <div className="text-[12px] text-[#71717A] mt-2">
+        {wfh ? 'Working from home is paid as normal: no PTO used, nothing off their hours.'
+          : payValue === 'pto' ? 'Comes out of their PTO balance and off their available hours for those days.'
+          : payValue === 'unpaid' ? 'No PTO used. Comes off their available hours for those days.'
+          : 'Comes off their available hours. It waits under “Needs you” on Today until someone picks PTO or unpaid.'}
+      </div>
+      {err && <div className="text-[13px] text-[#B91C1C] mt-2">{err}</div>}
+      <div className="flex gap-2 mt-3">
+        <button disabled={busy} onClick={() => void save()} className="h-10 px-4 rounded-lg bg-[#18181B] text-white text-[14px] font-semibold disabled:opacity-50">{busy ? 'Saving…' : 'Add it'}</button>
+        <button onClick={onDone} className="h-10 px-4 rounded-lg border border-[#E4E4E7] bg-white text-[14px]">Cancel</button>
+      </div>
+    </div>
   )
 }

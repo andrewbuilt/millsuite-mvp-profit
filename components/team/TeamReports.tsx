@@ -8,6 +8,7 @@
 //   · Where the time went — the ring is available hours, slices are jobs;
 //     click one for its clock-ins
 //   · Call-outs — last 12 months: by weekday, after long weekends, unpaid
+//     + Working from home (145): the same weekday + per-person breakdown
 //   · Hours tracked vs available, per person
 // Math: lib/team-reports (pure). Reads: lib/team-data.
 // ============================================================================
@@ -99,7 +100,9 @@ export default function TeamReports() {
     : []
 
   const co = callOutStats(ptoRequests, holidaySet(yearOverrides), yearFrom, today)
-  const maxWd = Math.max(1, ...co.byWeekday)
+  // 145: the same breakdown for days worked from home.
+  const wfh = callOutStats(ptoRequests, holidaySet(yearOverrides), yearFrom, today, 'wfh')
+  const nameOf = (id: string) => team.find((m) => m.id === id)?.name || 'Former team member'
 
   return (
     <div>
@@ -169,25 +172,35 @@ export default function TeamReports() {
             <div><div className="text-[24px] font-bold">{co.unpaid}</div><div className="text-[12px] text-[#71717A]">unpaid</div></div>
             <div><div className="text-[24px] font-bold">{co.afterLong}</div><div className="text-[12px] text-[#71717A]">day after a long weekend</div></div>
           </div>
-          <div className="text-[13px] font-semibold mb-2">By day of the week</div>
-          <div className="grid grid-cols-5 gap-2.5 items-end h-[130px]">
-            {['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((d, i) => (
-              <div key={d} className="flex flex-col items-center justify-end h-full gap-1.5">
-                <span className="text-[12px] font-semibold">{co.byWeekday[i]}</span>
-                <div className="w-full max-w-[48px] rounded-t-md" style={{ height: Math.round((co.byWeekday[i] / maxWd) * 88), background: co.byWeekday[i] === maxWd && co.byWeekday[i] > 0 ? '#EA580C' : '#BFDBFE' }} />
-                <span className="text-[12px] text-[#52525B]">{d}</span>
-              </div>
-            ))}
-          </div>
+          <WeekdayBars counts={co.byWeekday} label="Call-out days by day of the week" />
           <div className="text-[13px] font-semibold mt-4 mb-1.5">By person</div>
           {co.byPerson.size === 0 && <div className="text-[13px] text-[#71717A]">No call-outs logged yet.</div>}
           {[...co.byPerson.entries()].sort((a, b) => b[1].total - a[1].total).map(([id, p]) => (
             <div key={id} className="grid grid-cols-[minmax(0,1fr)_70px_80px] gap-2.5 py-1.5 border-t border-[#F4F4F5] text-[13px]">
-              <Link href={`/team/people/${id}`} className="font-medium hover:underline truncate">{team.find((m) => m.id === id)?.name || 'Former team member'}</Link>
+              <Link href={`/team/people/${id}?tab=off`} className="font-medium hover:underline truncate">{nameOf(id)}</Link>
               <span className="text-right">{p.total}</span>
               <span className="text-right text-[#9A3412]">{p.unpaid ? `${p.unpaid} unpaid` : ''}</span>
             </div>
           ))}
+
+          <div className="mt-6 pt-5 border-t border-[#E4E4E7]">
+            <h3 className="text-[15px] font-semibold">Working from home</h3>
+            <p className="text-[13px] text-[#52525B] mt-1 mb-4">Days logged as WFH — paid as normal, no PTO used. Last 12 months.</p>
+            <div className="flex gap-6 mb-4 flex-wrap">
+              <div><div className="text-[24px] font-bold">{wfh.byWeekday.reduce((a, b) => a + b, 0)}</div><div className="text-[12px] text-[#71717A]">WFH days</div></div>
+              <div><div className="text-[24px] font-bold">{wfh.byPerson.size}</div><div className="text-[12px] text-[#71717A]">{wfh.byPerson.size === 1 ? 'person' : 'people'}</div></div>
+              <div><div className="text-[24px] font-bold">{wfh.afterLong}</div><div className="text-[12px] text-[#71717A]">day after a long weekend</div></div>
+            </div>
+            <WeekdayBars counts={wfh.byWeekday} label="WFH days by day of the week" />
+            <div className="text-[13px] font-semibold mt-4 mb-1.5">By person</div>
+            {wfh.byPerson.size === 0 && <div className="text-[13px] text-[#71717A]">No WFH days logged yet.</div>}
+            {[...wfh.byPerson.entries()].sort((a, b) => b[1].total - a[1].total).map(([id, p]) => (
+              <div key={id} className="grid grid-cols-[minmax(0,1fr)_110px] gap-2.5 py-1.5 border-t border-[#F4F4F5] text-[13px]">
+                <Link href={`/team/people/${id}?tab=off`} className="font-medium hover:underline truncate">{nameOf(id)}</Link>
+                <span className="text-right">{p.total} {p.total === 1 ? 'time' : 'times'}</span>
+              </div>
+            ))}
+          </div>
         </section>
       </div>
 
@@ -221,6 +234,25 @@ export default function TeamReports() {
         </div>
       </section>
     </div>
+  )
+}
+
+/** Mon–Fri bars; the busiest day is orange, so a heavy Monday lights up. */
+function WeekdayBars({ counts, label }: { counts: number[]; label: string }) {
+  const max = Math.max(1, ...counts)
+  return (
+    <>
+      <div className="text-[13px] font-semibold mb-2">{label}</div>
+      <div className="grid grid-cols-5 gap-2.5 items-end h-[130px]">
+        {['Mon', 'Tue', 'Wed', 'Thu', 'Fri'].map((d, i) => (
+          <div key={d} className="flex flex-col items-center justify-end h-full gap-1.5">
+            <span className="text-[12px] font-semibold">{counts[i]}</span>
+            <div className="w-full max-w-[48px] rounded-t-md" style={{ height: Math.round((counts[i] / max) * 88), background: counts[i] === max && counts[i] > 0 ? '#EA580C' : '#BFDBFE' }} />
+            <span className="text-[12px] text-[#52525B]">{d}</span>
+          </div>
+        ))}
+      </div>
+    </>
   )
 }
 
