@@ -139,7 +139,7 @@ import ReparseModal from '@/components/reparse/ReparseModal'
 import { Trash2, AlertCircle } from 'lucide-react'
 import { updateProjectName, updateProjectStage } from '@/lib/sales'
 import { recordProjectEvent } from '@/lib/project-events'
-import { computeInstallCost, computeInstallHours } from '@/lib/install-prefill'
+import { computeInstallCost, computeInstallHours, subCardHours } from '@/lib/install-prefill'
 import { countFinishSpecsFromSlots } from '@/lib/composer'
 import {
   loadSubprojectStatusMap,
@@ -2156,8 +2156,11 @@ export default function ProjectCoverPage() {
                   No subprojects yet.
                 </div>
               )}
-              {cards.map(({ sub, rollup, lineCount, finishSpecCount, installPrefillCost }, index) => {
+              {cards.map(({ sub, rollup, lineCount, finishSpecCount, installPrefillCost, installPrefillHours }, index) => {
                 const install = isInstallSub(sub)
+                // Card hours = lines + this sub's install prefill, so an
+                // Installation sub (0 lines) doesn't read "0.0h est".
+                const cardHours = subCardHours(rollup, installPrefillHours)
                 const canReorder = isPresold(project.stage) && cards.length > 1
                 // COST — still shown, as the quiet second figure, because a
                 // shop reads these cards to sanity-check what a box costs to
@@ -2186,7 +2189,7 @@ export default function ProjectCoverPage() {
                 const actualHrs = (actual?.totalMinutes || 0) / 60
                 const hasActuals = actualHrs > 0
                 const actualPctOfEst =
-                  rollup.totalHours > 0 ? (actualHrs / rollup.totalHours) * 100 : 0
+                  cardHours.est > 0 ? (actualHrs / cardHours.est) * 100 : 0
                 return (
                   <div
                     key={sub.id}
@@ -2276,12 +2279,12 @@ export default function ProjectCoverPage() {
                           <span
                             title={
                               hasActuals
-                                ? `${fmtActualHours(actual!.totalMinutes)} clocked against ${hoursFmt(rollup.totalHours)} estimated (${actualPctOfEst.toFixed(0)}% of estimate)`
+                                ? `${fmtActualHours(actual!.totalMinutes)} clocked against ${hoursFmt(cardHours.est)} estimated (${actualPctOfEst.toFixed(0)}% of estimate)`
                                 : 'No time clocked yet'
                             }
                           >
                             <span className="font-mono text-[#111] mr-1">
-                              {hoursFmt(rollup.totalHours)}
+                              {hoursFmt(cardHours.est)}
                             </span>
                             est
                             {hasActuals && (
@@ -2320,7 +2323,7 @@ export default function ProjectCoverPage() {
                               ['Ins', 'install'],
                             ] as const
                           ).map(([label, key]) => {
-                            const h = rollup.hoursByDept[key]
+                            const h = cardHours.byDept[key]
                             if (h <= 0) return null
                             return (
                               <span

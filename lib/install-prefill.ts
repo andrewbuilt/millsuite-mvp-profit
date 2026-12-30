@@ -80,6 +80,24 @@ export function computeInstallHours(prefill: InstallPrefill): number {
   return g * d * HOURS_PER_DAY
 }
 
+/**
+ * Hours a subproject CARD shows: the line rollup plus this sub's install
+ * prefill hours. The line rollup alone reads "0.0h est" on an Installation sub
+ * (0 lines) even though capacity books guys × days × 8 for it — this makes the
+ * card foot with that. Prefill hours join the install chip and the est total;
+ * line-carried install hours are already in both and stay.
+ */
+export function subCardHours<D extends { install: number }>(
+  rollup: { totalHours: number; hoursByDept: D },
+  installPrefillHours: number,
+): { est: number; byDept: D } {
+  const extra = Number(installPrefillHours) > 0 ? Number(installPrefillHours) : 0
+  return {
+    est: rollup.totalHours + extra,
+    byDept: { ...rollup.hoursByDept, install: rollup.hoursByDept.install + extra },
+  }
+}
+
 // ── Storage ──
 
 export async function loadInstallPrefill(subprojectId: string): Promise<InstallPrefill> {
